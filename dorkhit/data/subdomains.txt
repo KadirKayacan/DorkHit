@@ -1,5 +1,5 @@
-# DorkHit yerlesik alt alan adi kelime listesi (brute-force icin)
-# Yorumlar ve bos satirlar yok sayilir. Kendi listenizi --wordlist ile verebilirsiniz.
+# DorkHit built-in subdomain wordlist (for brute-force)
+# Comments and blank lines are ignored. Provide your own list with --wordlist.
 www
 www1
 www2

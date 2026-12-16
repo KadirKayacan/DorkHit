@@ -83,10 +83,10 @@ class ExpansionTests(unittest.TestCase):
         self.assertTrue(variants)
         self.assertNotIn(q, variants)
         self.assertEqual(len(variants), len(set(variants)))
-        # Ilk varyantta tarih filtresi olmamali, yumusak operator duz kelimeye donmeli
+        # The first variant must drop the date filter; soft operators become plain words
         self.assertNotIn("after:", variants[0])
         self.assertNotIn("inurl:", variants[0])
-        # Son varyantta site: kalkmis olmali
+        # The last variant must drop site:
         self.assertTrue(any("site:" not in v for v in variants))
 
     def test_relax_no_variants_for_simple_keyword(self):

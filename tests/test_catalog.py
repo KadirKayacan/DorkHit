@@ -39,15 +39,15 @@ class CatalogTests(unittest.TestCase):
         path = Path(self.tmp.name) / "custom.txt"
         path.write_text(
             "# Category: Custom\n"
-            '"gizli" | "ozeldir" filetype:pdf\n'
+            '"confidential" | "internal use" filetype:pdf\n'
             "Title\tintitle:\"index of\" {name}\n"
             "Other Title :: site:{domain} ext:env\n",
             encoding="utf-8",
         )
         dorks = load_dork_file(path)
         self.assertEqual(len(dorks), 3)
-        self.assertEqual(dorks[0].query, '"gizli" | "ozeldir" filetype:pdf')
-        self.assertEqual(dorks[0].title, '"gizli" | "ozeldir" filetype:pdf')
+        self.assertEqual(dorks[0].query, '"confidential" | "internal use" filetype:pdf')
+        self.assertEqual(dorks[0].title, '"confidential" | "internal use" filetype:pdf')
         self.assertEqual(dorks[1].title, "Title")
         self.assertEqual(dorks[1].query, 'intitle:"index of" {name}')
         self.assertEqual(dorks[2].title, "Other Title")
@@ -57,8 +57,8 @@ class CatalogTests(unittest.TestCase):
     def test_json_and_jsonl_dork_files(self):
         path = Path(self.tmp.name) / "custom.json"
         path.write_text(json.dumps([
-            {"title": "Bir", "query": "site:{domain} ext:sql", "category": "DB", "severity": "high", "mode": "site"},
-            {"title": "Iki", "query": "intitle:admin", "profiles": ["admin"]},
+            {"title": "One", "query": "site:{domain} ext:sql", "category": "DB", "severity": "high", "mode": "site"},
+            {"title": "Two", "query": "intitle:admin", "profiles": ["admin"]},
         ]), encoding="utf-8")
         dorks = load_dork_file(path)
         self.assertEqual([d.id for d in dorks], ["FILE-001", "FILE-002"])
@@ -78,13 +78,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(dork.source, "ghdb")
         self.assertEqual(dork.profiles, ["ghdb"])
         self.assertEqual(dork.mode, "global")
-        # Onbellek dosyasindan yukleme
+        # Load from the cache file
         self.cfg.ghdb_path.write_text(json.dumps({"updated_at": 1.0, "total": 1, "dorks": [item]}), encoding="utf-8")
         catalog2 = DorkCatalog(self.cfg)
         self.assertEqual(len(catalog2.ghdb), 1)
         self.assertEqual(catalog2.ghdb[0].query, "intitle:phpMyAdmin")
         self.assertEqual(catalog2.stats()["ghdb"], 1)
-        # full profili GHDB'yi icermemeli
+        # The full profile must not include GHDB dorks
         self.assertNotIn("ghdb", [d.source for d in catalog2.search(profile="full", source="all")])
 
 

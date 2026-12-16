@@ -263,11 +263,11 @@ class SubdomainHelpersTests(unittest.TestCase):
         resolver = FakeResolver(apex={"A": ["1.1.1.1"]})
         with mock.patch.dict(subs._SOURCE_FUNCS, {}, clear=True), \
              mock.patch.dict(subs._KEYED_FUNCS, {"virustotal": lambda d, t, k: ([("vt.example.com", [], [])], "")}, clear=False):
-            # Anahtar yoksa skipped
+            # Skipped when the API key is missing
             res = subs.enumerate_subdomains("example.com", sources=["virustotal"], resolver=resolver, resolve_dns=True)
             self.assertEqual(res["sources"]["virustotal"]["status"], "skipped")
             self.assertEqual(res["subdomains"], [])
-            # Anahtar varsa calisir
+            # Works when the API key is provided
             res2 = subs.enumerate_subdomains("example.com", sources=["all"], resolver=resolver, resolve_dns=True,
                                              api_keys={"virustotal": "k"})
             self.assertIn("vt.example.com", res2["subdomains"])

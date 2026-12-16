@@ -114,7 +114,7 @@ Without these, DorkHit uses the other engines and archive fallback. `dorkhit doc
 |---|---:|---|
 | `quick` (default) | 14 | High-signal exposure check |
 | `bugbounty` | 264 | Web vulns, config, backups, admin panels, modern web |
-| `osint` | 138 | Social, docs, source code, cloud, Turkish OSINT |
+| `osint` | 138 | Social, docs, source code, cloud, OSINT |
 | `exposed` | 288 | Exposed files, directories, secrets, backups, cloud |
 | `admin` | 69 | Login/admin panels, DevOps/K8s/IoT |
 | `creds` | 69 | Credentials, keys, tokens, JWT/OAuth |
