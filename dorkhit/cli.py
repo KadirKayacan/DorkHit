@@ -513,10 +513,15 @@ def cmd_find(args: argparse.Namespace, ctx: Ctx) -> int:
             ctx.console.print(f"Presets: {', '.join(recipe_names())}", markup=False)
             return 2
 
+    resolved_presets: list[str] = []
     for raw in preset_names:
-        if not resolve_recipe_name(raw):
+        resolved = resolve_recipe_name(raw)
+        if not resolved:
             ctx.console.print(f"Unknown preset: {raw}. Run 'dorkhit recipes' to see available presets.", markup=False)
             return 2
+        if resolved not in resolved_presets:
+            resolved_presets.append(resolved)
+    preset_names = resolved_presets
 
     items: list[QueryItem] = []
     seen: set[str] = set()
