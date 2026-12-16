@@ -358,6 +358,152 @@ D("Hedefin konum ve iletisim bilgileri", '"{name}" ("adres" | "address" | "merke
 D("Hedefin sosyal medya ve haberleri", '"{name}" ("haber" | "news" | "press release" | "basin" | "duyuru")', CAT, "global", ("osint", "news"), "low")
 D("Hedefin mobil uygulama ve API anahtarlari", '"{domain}" ("google-services.json" | "GoogleService-Info.plist" | "API_KEY")', CAT, "global", ("osint", "secret", "mobile"), "medium")
 
+# ---------------------------------------------------------------------------
+# 16) Modern Web & JS Sizintilari
+# ---------------------------------------------------------------------------
+CAT = "Modern Web & JS Sizintilari"
+D("JS paketlerinde API anahtari", 'intext:"apiKey" | intext:"api_key" | intext:"API_KEY" | intext:"clientSecret" ext:js -site:github.com', CAT, "site", ("secret", "js", "api"), "high", quick=True)
+D("JS paketlerinde gizli anahtar", 'intext:"secret" | intext:"token" | intext:"password" inurl:main.js | inurl:app.js | inurl:bundle.js', CAT, "site", ("secret", "js"), "high")
+D("Kaynak haritalari (.map)", "ext:map inurl:static/js | inurl:assets/js | inurl:dist | inurl:js", CAT, "site", ("js", "source"), "medium", quick=True)
+D("Next.js veri ve ortam izleri", 'intext:"__NEXT_DATA__" | intext:"NEXT_PUBLIC_" | inurl:_next/static', CAT, "site", ("js", "nextjs"), "medium")
+D("Vite ve React ortam degiskenleri", 'intext:"VITE_" | intext:"REACT_APP_" | intext:"import.meta.env" ext:js', CAT, "site", ("js", "config"), "medium")
+D("Angular ve Vue yapilandirma izleri", 'intext:"ng-version" | intext:"window.__INITIAL_STATE__" | intext:"__NUXT__" | inurl:runtime.js', CAT, "site", ("js",), "low")
+D("Supabase anahtar ve URL'leri", 'intext:"supabase.co" intext:"anon" | intext:"SUPABASE_URL" | intext:"SUPABASE_ANON_KEY"', CAT, "site", ("secret", "cloud", "supabase"), "high")
+D("Firebase yapilandirma sizintisi", 'intext:"firebaseConfig" | intext:"apiKey" intext:"authDomain" | intext:"projectId" intext:"storageBucket"', CAT, "site", ("secret", "cloud", "firebase"), "high")
+D("GraphQL introspection ve playground", 'inurl:graphql?query= | inurl:graphiql | inurl:altair | inurl:playground | intext:"GraphQL introspection"', CAT, "site", ("api", "graphql"), "medium")
+D("Acik .well-known yapilandirmalari", 'inurl:.well-known/openid-configuration | inurl:.well-known/oauth-authorization-server | inurl:.well-known/assetlinks.json | inurl:.well-known/security.txt', CAT, "site", ("api", "config"), "low")
+D("Kaynak kod yorumlarinda sifre", 'intext:"// password" | intext:"// secret" | intext:"/* password" | intext:"TODO" intext:"password" ext:js', CAT, "site", ("js", "creds"), "medium")
+D("Frontend yapilandirma dosyalari", 'inurl:.env.production | inurl:.env.development | inurl:.env.local | inurl:config.js | inurl:env.js', CAT, "site", ("config", "js"), "high")
+D("Webpack istatistik ve manifest", 'inurl:webpack-stats.json | inurl:asset-manifest.json | inurl:manifest.json inurl:static | inurl:stats.json', CAT, "site", ("js", "info"), "low")
+D("API uclari JS icinde", 'intext:"/api/v1/" | intext:"/api/v2/" | intext:"Authorization: Bearer" | intext:"X-API-Key" ext:js', CAT, "site", ("api", "js"), "medium")
+D("Acik JavaScript kaynak dosyalari", 'inurl:js/config.js | inurl:js/settings.js | inurl:js/env.js | inurl:js/constants.js | inurl:js/secrets.js', CAT, "site", ("js", "secret"), "medium")
+D("Service worker ve push anahtarlari", 'inurl:service-worker.js | inurl:sw.js | intext:"applicationServerKey" | intext:"firebase-messaging-sw.js"', CAT, "site", ("js",), "low")
+
+# ---------------------------------------------------------------------------
+# 17) Kimlik & Token (JWT/OAuth)
+# ---------------------------------------------------------------------------
+CAT = "Kimlik & Token (JWT/OAuth)"
+D("JWT token ornekleri", 'intext:"eyJhbGciOi" | intext:"eyJ0eXAiOiJKV1Qi" | intext:"jsonwebtoken"', CAT, "site", ("creds", "jwt"), "high", quick=True)
+D("Bearer ve Authorization basliklari", 'intext:"Authorization: Bearer " | intext:"Bearer eyJ" | intext:"access_token" intext:"refresh_token"', CAT, "site", ("creds", "token"), "high")
+D("OAuth client secret dosyalari", 'intext:"client_secret" | intext:"CLIENT_SECRET" | intext:"oauth_client_secret"', CAT, "site", ("creds", "oauth"), "high")
+D("OAuth geri donus ve yetki URL'leri", 'inurl:oauth/authorize | inurl:oauth2/callback | inurl:redirect_uri= | inurl:response_type=code', CAT, "site", ("oauth", "api"), "low")
+D("OpenID ve JWKS anahtarlari", 'inurl:jwks.json | inurl:openid-configuration | intext:"issuer" intext:"jwks_uri"', CAT, "site", ("oauth", "config"), "medium")
+D("SAML ve SSO yapilandirmalari", 'inurl:saml/metadata | inurl:sso/saml | intext:"AssertionConsumerService" | intext:"entityID"', CAT, "site", ("oauth", "sso"), "low")
+D("Okta, Auth0 ve Azure AD izleri", 'site:okta.com "{name}" | site:auth0.com "{name}" | intext:"login.microsoftonline.com" intext:"tenant"', CAT, "global", ("oauth", "saas"), "low")
+D("Parola sifirlama ve aktivasyon tokenlari", 'inurl:reset?token= | inurl:password/reset/ | inurl:activate?token= | inurl:invite?token=', CAT, "site", ("creds", "token"), "medium")
+D("Oturum ve cerez sizintilari", 'intext:"PHPSESSID=" | intext:"JSESSIONID=" | intext:"connect.sid=" | intext:"sessionid=" ext:log | ext:txt', CAT, "site", ("creds", "session"), "high")
+D("TOTP ve MFA secretlari", 'intext:"otpauth://totp/" | intext:"TOTP_SECRET" | intext:"MFA_SECRET" | intext:"two_factor_secret"', CAT, "site", ("creds", "secret"), "high")
+D("Kimlik bilgileri JSON dosyalari", 'inurl:credentials.json | inurl:auth.json | inurl:tokens.json | inurl:secrets.json | inurl:accounts.json', CAT, "site", ("creds", "config"), "high")
+D("LDAP ve Active Directory baglanti bilgileri", 'intext:"ldap://" | intext:"LDAP_BIND_DN" | intext:"ldap_password" | intext:"ActiveDirectory" intext:"password"', CAT, "site", ("creds",), "high")
+D("Sertifika ve private key dosyalari", 'ext:pem | ext:p12 | ext:pfx | ext:key intext:"PRIVATE KEY" | intext:"BEGIN CERTIFICATE"', CAT, "site", ("creds", "secret"), "high")
+
+# ---------------------------------------------------------------------------
+# 18) Kubernetes, Docker & CI/CD
+# ---------------------------------------------------------------------------
+CAT = "Kubernetes, Docker & CI/CD"
+D("Kubeconfig ve servis hesabi tokenlari", 'inurl:.kube/config | inurl:kubeconfig | inurl:service-account-token | intext:"kind: Secret" intext:"token:"', CAT, "site", ("k8s", "devops", "secret"), "high")
+D("Kubernetes manifest ve sir dosyalari", 'inurl:k8s/secret | inurl:kubernetes/secret | inurl:helm/values.yaml | inurl:values-secret.yaml | intext:"kind: Secret"', CAT, "site", ("k8s", "config"), "medium")
+D("Kubernetes dashboard ve API", 'intitle:"Kubernetes Dashboard" | inurl:api/v1/namespaces | inurl:api/v1/pods | inurl:apis/apps/v1', CAT, "site", ("k8s", "admin"), "medium")
+D("Docker yapilandirma ve registry", 'inurl:.docker/config.json | inurl:docker-compose.yml | inurl:docker-compose.yaml | inurl:Dockerfile | inurl:.dockercfg', CAT, "site", ("docker", "config"), "medium")
+D("Docker API ve portainer", 'inurl:2375/containers/json | inurl:2375/version | inurl:2376/version | intitle:Portainer | inurl:portainer', CAT, "site", ("docker", "admin"), "high")
+D("Jenkins kimlik ve yapilandirma", 'inurl:credentials.xml | inurl:config.xml inurl:jenkins | inurl:secret.key | inurl:master.key | intitle:"Dashboard [Jenkins]"', CAT, "site", ("ci", "admin", "secret"), "high")
+D("GitLab CI degiskenleri ve runner", 'inurl:.gitlab-ci.yml | inurl:config.toml inurl:gitlab-runner | inurl:.gitlab/ci | intext:"CI_JOB_TOKEN" | intext:"GITLAB_TOKEN"', CAT, "site", ("ci", "secret"), "medium")
+D("GitHub Actions sir ve workflow izleri", 'inurl:.github/workflows | inurl:.github/actions | intext:"secrets." intext:"GITHUB_TOKEN" | intext:"ACTIONS_RUNNER_DEBUG"', CAT, "site", ("ci", "github"), "low")
+D("npm, PyPI ve registry tokenlari", 'inurl:.npmrc | inurl:.pypirc | inurl:pip.conf | intext:"_authToken" | intext:"//registry.npmjs.org/:_authToken"', CAT, "site", ("secret", "creds", "ci"), "high")
+D("Ansible ve Terraform sir dosyalari", 'inurl:ansible.cfg | inurl:inventory.ini | inurl:vault.yml | inurl:.vault_pass | ext:tfvars | ext:tfstate', CAT, "site", ("ci", "secret", "cloud"), "high")
+D("ArgoCD, Rancher, Vault ve Consul", 'intitle:"Argo CD" | intitle:"Rancher" | intitle:"Vault" inurl:ui/vault | intitle:"Consul" inurl:ui/', CAT, "site", ("admin", "devops"), "medium")
+D("CI/CD ortam degiskeni dosyalari", 'inurl:.env.ci | inurl:.env.staging | inurl:.env.production | inurl:.env.prod | inurl:.env.test', CAT, "site", ("ci", "config", "secret"), "high")
+D("Terraform plan ve cikti dosyalari", "ext:tfplan | inurl:terraform.tfstate.backup | inurl:plan.out | inurl:terraform-show.txt", CAT, "site", ("cloud", "secret"), "high")
+D("Nexus, Artifactory ve Harbor", 'intitle:"Nexus Repository Manager" | inurl:service/rest/v1/status | intitle:"JFrog" | intitle:"Harbor" inurl:harbor/projects', CAT, "site", ("devops", "admin"), "low")
+D("Build ve dagitim loglari", 'inurl:build.log | inurl:deploy.log | inurl:ci.log | inurl:pipeline.log | intext:"BUILD SUCCESSFUL" ext:log', CAT, "site", ("ci", "logs"), "medium")
+
+# ---------------------------------------------------------------------------
+# 19) Bulut & SaaS (AWS/Azure/GCP)
+# ---------------------------------------------------------------------------
+CAT = "Bulut & SaaS (AWS/Azure/GCP)"
+D("AWS presigned URL'leri", 'intext:"X-Amz-Signature" | intext:"X-Amz-Credential" | intext:"X-Amz-Security-Token" | inurl:X-Amz-Algorithm', CAT, "site", ("cloud", "aws", "secret"), "high")
+D("Azure SAS tokenlari", 'intext:"sv=" intext:"sig=" intext:"blob.core.windows.net" | intext:"SharedAccessSignature" | intext:"AccountKey="', CAT, "site", ("cloud", "azure", "secret"), "high")
+D("GCP servis hesabi JSON", 'intext:"service_account" intext:"private_key_id" | intext:"client_email" intext:"project_id"', CAT, "site", ("cloud", "gcp", "secret"), "high", quick=True)
+D("AWS kimlik ve rol dosyalari", 'inurl:.aws/credentials | inurl:.aws/config | intext:"AWS_SESSION_TOKEN" | intext:"AWS_SECRET_ACCESS_KEY"', CAT, "site", ("cloud", "aws", "creds"), "critical")
+D("Azure ve Microsoft 365 yapilandirma", 'inurl:azuredeploy.parameters.json | intext:"AZURE_CLIENT_SECRET" | intext:"azure_storage_connectionstring" | intext:"DefaultEndpointsProtocol=https"', CAT, "site", ("cloud", "azure", "config"), "high")
+D("GCP ve Firebase proje yapilandirmasi", 'inurl:app.yaml | inurl:firebase.json | inurl:.firebaserc | intext:"firebaseio.com" | intext:"storage.googleapis.com"', CAT, "site", ("cloud", "gcp", "config"), "medium")
+D("Cloudflare, R2 ve MinIO anahtarlari", 'intext:"R2_ACCESS_KEY_ID" | intext:"MINIO_ROOT_PASSWORD" | intext:"CLOUDFLARE_API_TOKEN" | intext:"CF_ACCOUNT_ID"', CAT, "site", ("cloud", "secret"), "high")
+D("SaaS API anahtarlari (Stripe, Twilio, SendGrid)", 'intext:"sk_live_" | intext:"rk_live_" | intext:"SG." intext:"sendgrid" | intext:"AC" intext:"twilio"', CAT, "site", ("secret", "saas", "api"), "critical")
+D("Bulut depolama paylasim linkleri", 'site:drive.google.com "{domain}" | site:docs.google.com "{domain}" | site:dropbox.com "{domain}" | site:onedrive.live.com "{domain}"', CAT, "global", ("cloud", "osint", "saas"), "medium")
+D("Acik bulut bucket listeleri (AWS)", 'intitle:"<ListBucketResult" | intext:"<ListBucketResult" intext:"s3.amazonaws.com" | inurl:s3.amazonaws.com intext:"<Contents>"', CAT, "global", ("cloud", "aws", "bucket"), "high")
+D("Acik bulut bucket listeleri (GCP/Azure)", 'intitle:"<ListBucketResult" intext:"storage.googleapis.com" | intext:"<EnumerationResults" intext:"blob.core.windows.net"', CAT, "global", ("cloud", "gcp", "azure", "bucket"), "medium")
+D("SaaS token ve webhook URL'leri", 'intext:"hooks.slack.com/services/" | intext:"discord.com/api/webhooks/" | intext:"xoxb-" | intext:"glpat-"', CAT, "site", ("secret", "saas"), "critical")
+D("Vercel, Netlify ve Heroku yapilandirma", 'inurl:.vercel/project.json | inurl:netlify.toml | inurl:vercel.json | inurl:app.json inurl:heroku | intext:"VERCEL_TOKEN"', CAT, "site", ("cloud", "config"), "medium")
+
+# ---------------------------------------------------------------------------
+# 20) Mobil & API Yuzeyi
+# ---------------------------------------------------------------------------
+CAT = "Mobil & API Yuzeyi"
+D("Google servis hesabi dosyalari (mobil)", "inurl:google-services.json | inurl:GoogleService-Info.plist | intext:\"gcm_defaultSenderId\" | intext:\"GOOGLE_APP_ID\"", CAT, "site", ("mobile", "secret", "config"), "high", quick=True)
+D("Mobil uygulama paketleri", "ext:apk | ext:ipa | ext:aab | ext:xapk | ext:mobileprovision | ext:keystore", CAT, "site", ("mobile",), "medium")
+D("Mobil derleme ve yapilandirma izleri", 'inurl:AndroidManifest.xml | inurl:build.gradle | inurl:Info.plist | inurl:strings.xml inurl:values', CAT, "site", ("mobile", "source"), "low")
+D("Universal link ve uygulama dogrulama", 'inurl:.well-known/assetlinks.json | inurl:apple-app-site-association | intext:"applinks" intext:"apps"', CAT, "site", ("mobile", "config"), "low")
+D("Postman ve API koleksiyonlari", 'site:postman.com "{name}" | inurl:postman_collection.json | intext:"postman" intext:"collection" ext:json', CAT, "global", ("api", "osint"), "medium")
+D("Swagger, OpenAPI ve Redoc", 'inurl:swagger.json | inurl:openapi.json | inurl:api-docs | inurl:swagger-ui.html | inurl:v3/api-docs | inurl:redoc', CAT, "site", ("api", "docs"), "medium")
+D("gRPC ve protobuf tanimlari", 'ext:proto | intext:"service" intext:"rpc" ext:proto | inurl:grpc.health.v1 | inurl:reflection', CAT, "site", ("api",), "low")
+D("API anahtari URL parametresinde", 'inurl:?api_key= | inurl:?apikey= | inurl:?key= | inurl:&api_key= | inurl:?access_token=', CAT, "site", ("api", "secret"), "high")
+D("Mobil API ve staging ortamlari", 'inurl:api.staging | inurl:api.dev | inurl:api.uat | inurl:mobile-api | inurl:/api/mobile/', CAT, "site", ("api", "mobile"), "medium")
+D("GraphQL ve WebSocket uclari", 'inurl:/graphql | inurl:/graphiql | inurl:/subscriptions | inurl:wss:// | inurl:/socket.io/', CAT, "site", ("api",), "low")
+D("API dokumantasyon ve test panelleri", 'intitle:"Swagger UI" | intitle:"ReDoc" | intitle:"API Playground" | intitle:"API Explorer" | inurl:api-explorer', CAT, "site", ("api", "docs", "admin"), "medium")
+D("Mobil uygulama magaza ve gizlilik izleri", 'site:play.google.com "{name}" | site:apps.apple.com "{name}" | site:appfigures.com "{name}"', CAT, "global", ("mobile", "osint"), "low")
+
+# ---------------------------------------------------------------------------
+# 21) Turkce OSINT & Kamu
+# ---------------------------------------------------------------------------
+CAT = "Turkce OSINT & Kamu"
+D("Turkce gizli ibareli belgeler", '"gizli" | "ozeldir" | "kurum icidir" | "yalnizca yetkililer" | "yetkisiz erisim" (ext:pdf | ext:doc | ext:docx | ext:xls | ext:xlsx)', CAT, "site", ("osint", "docs", "tr"), "high")
+D("Turkce sifre ve kullanici bilgileri", '"sifre" | "kullanici adi" | "parola" ext:txt | ext:csv | ext:xls | ext:xlsx | ext:log', CAT, "site", ("creds", "tr"), "high")
+D("Turkce kimlik ve vergi bilgileri", '"tc kimlik" | "t.c. kimlik" | "vergi numarasi" | "vergi no" ext:pdf | ext:xls | ext:xlsx | ext:csv | ext:docx', CAT, "site", ("pii", "osint", "tr"), "high")
+D("Turkce personel ve ogrenci listeleri", '"personel listesi" | "calisan listesi" | "ogrenci listesi" | "kadro listesi" ext:xls | ext:xlsx | ext:csv | ext:pdf', CAT, "site", ("pii", "osint", "tr"), "medium")
+D("Turkce sozlesme, fatura ve teklifler", '("sozlesme" | "fatura" | "teklif" | "mutabakat" | "tutanak") (filetype:pdf | filetype:doc | filetype:docx | filetype:xls | filetype:xlsx)', CAT, "site", ("docs", "osint", "tr"), "low")
+D("Turkce telefon ve e-posta listeleri", '("telefon listesi" | "eposta listesi" | "e-posta listesi" | "rehber") (ext:xls | ext:xlsx | ext:csv | ext:pdf)', CAT, "site", ("pii", "osint", "tr"), "medium")
+D("Turkce kamu ve kurum belgeleri", 'site:gov.tr "{name}" | site:edu.tr "{name}" | "kamu" "ihale" "{name}" filetype:pdf', CAT, "global", ("osint", "tr", "public"), "low")
+D("Turkce ihale ve satin alma", '"ihale ilani" | "satin alma" | "teknik sartname" | "idari sartname" "{name}" (filetype:pdf | filetype:doc | filetype:docx)', CAT, "global", ("osint", "tr"), "low")
+D("Turkce forum ve ekşi icerikleri", 'site:eksisozluk.com "{name}" | site:forum.donanimhaber.com "{name}" | site:kizlarsoruyor.com "{name}" | site:technopat.net "{name}"', CAT, "global", ("osint", "social", "tr"), "low")
+D("Turkce is ilanlari ve kariyer", 'site:kariyer.net "{name}" | site:secretcv.com "{name}" | site:isbul.net "{name}" | site:linkedin.com/jobs "{name}"', CAT, "global", ("osint", "tr"), "low")
+D("Turkce haber ve basin aciklamalari", '"{name}" ("basin aciklamasi" | "haber" | "duyuru" | "aciklama") (site:hurriyet.com.tr | site:milliyet.com.tr | site:ntv.com.tr | site:aa.com.tr | site:dha.com.tr)', CAT, "global", ("osint", "news", "tr"), "low")
+D("Turkce dosya paylasim ve bulut", 'site:yadi.sk "{name}" | site:drive.google.com "{name}" | site:wetransfer.com "{name}" | site:dosya.co "{name}"', CAT, "global", ("osint", "cloud", "tr"), "low")
+
+# ---------------------------------------------------------------------------
+# 22) Tedarik Zinciri & Sizinti
+# ---------------------------------------------------------------------------
+CAT = "Tedarik Zinciri & Sizinti"
+D("Hugging Face model ve veri setleri", 'site:huggingface.co "{name}" | site:huggingface.co/datasets "{name}" | intext:"hf_" intext:"huggingface"', CAT, "global", ("osint", "ai", "source"), "low")
+D("Kaggle ve veri seti paylasimlari", 'site:kaggle.com "{name}" | site:kaggle.com/datasets "{name}" | site:data.world "{name}"', CAT, "global", ("osint", "data"), "low")
+D("npm, PyPI ve paket deposu izleri", 'site:npmjs.com "{name}" | site:pypi.org "{name}" | site:libraries.io "{name}" | site:npms.io "{name}"', CAT, "global", ("osint", "source", "supply"), "low")
+D("Docker Hub ve konteyner imajlari", 'site:hub.docker.com "{name}" | site:quay.io "{name}" | site:gcr.io "{name}"', CAT, "global", ("osint", "supply", "cloud"), "low")
+D("Postman, SwaggerHub ve API paylasimlari", 'site:postman.com "{name}" | site:swaggerhub.com "{name}" | site:rapidapi.com "{name}"', CAT, "global", ("osint", "api", "supply"), "low")
+D("Replit, CodeSandbox ve online IDE izleri", 'site:replit.com "{name}" | site:codesandbox.io "{name}" | site:stackblitz.com "{name}" | site:gitpod.io "{name}"', CAT, "global", ("osint", "source"), "low")
+D("Notion, Confluence ve wiki sizintilari", 'site:notion.site "{name}" | site:*.atlassian.net "{name}" | site:confluence.com "{name}" | site:readthedocs.io "{name}"', CAT, "global", ("osint", "docs"), "medium")
+D("Airtable, Trello ve proje panolari", 'site:airtable.com "{name}" | site:trello.com "{name}" | site:miro.com "{name}" | site:figma.com "{name}"', CAT, "global", ("osint", "saas"), "medium")
+D("Sizdirilmis veri ve breach ifadeleri", '"{domain}" ("breach" | "leak" | "leaked" | "sizinti" | "dump" | "combolist" | "database dump")', CAT, "global", ("osint", "breach", "creds"), "medium")
+D("Mobil uygulama ve API anahtari sizintilari", '"{name}" ("google-services.json" | "GoogleService-Info.plist" | "api_key" | "apikey") -site:{domain}', CAT, "global", ("osint", "secret", "mobile"), "medium")
+D("Kod paylasim ve paste siteleri (genis)", 'site:pastebin.com "{domain}" | site:paste.ee "{domain}" | site:rentry.co "{domain}" | site:controlc.com "{domain}" | site:justpaste.it "{domain}" | site:ideone.com "{domain}" | site:dpaste.org "{domain}"', CAT, "global", ("osint", "source", "paste"), "medium")
+D("Sosyal medya ve topluluk izleri", '("{name}" OR "{domain}") (site:reddit.com | site:news.ycombinator.com | site:quora.com | site:medium.com | site:dev.to | site:producthunt.com)', CAT, "global", ("osint", "social"), "low")
+D("Zafiyet ve CVE atiflari", '"{name}" ("CVE-" | "vulnerability" | "zafiyet" | "exploit") (site:github.com | site:exploit-db.com | site:nvd.nist.gov)', CAT, "global", ("osint", "bugbounty", "vuln"), "low")
+
+# ---------------------------------------------------------------------------
+# 23) Dosya & Meta Sizintilari
+# ---------------------------------------------------------------------------
+CAT = "Dosya & Meta Sizintilari"
+D("macOS .DS_Store dosyalari", "inurl:.DS_Store | ext:DS_Store", CAT, "site", ("meta", "listing"), "medium")
+D("Windows Thumbs.db ve desktop.ini", "inurl:Thumbs.db | inurl:desktop.ini | ext:db inurl:Thumbs", CAT, "site", ("meta",), "low")
+D("IDE ve editor yapilandirmalari", "inurl:.idea/workspace.xml | inurl:.vscode/settings.json | inurl:.project | inurl:.classpath | inurl:.sublime-project", CAT, "site", ("config", "source"), "medium")
+D("Paket yoneticisi kilit dosyalari", "inurl:composer.lock | inurl:package-lock.json | inurl:yarn.lock | inurl:pnpm-lock.yaml | inurl:poetry.lock | inurl:Pipfile.lock", CAT, "site", ("source", "info"), "low")
+D("Git ve surum kontrol artiklari", 'inurl:.gitignore | inurl:.gitattributes | inurl:.gitmodules | inurl:.git/logs/HEAD | inurl:.git/packed-refs', CAT, "site", ("git", "source"), "medium")
+D("Yedek ve gecici dosya uzantilari (genis)", "ext:swp | ext:swo | ext:tmp | ext:temp | ext:bak | ext:old | ext:orig | ext:save | ext:backup | ext:~", CAT, "site", ("backup",), "medium")
+D("Dosya ve klasor listeleme izleri", 'intitle:"index of" inurl:uploads | intitle:"index of" inurl:files | intitle:"index of" inurl:download | intitle:"index of" inurl:assets', CAT, "inurl", ("listing",), "medium")
+D("Kaynak kod ve derlenmis dosyalar", "ext:jsp.bak | ext:php.bak | ext:asp.bak | ext:aspx.bak | ext:java | ext:class | ext:pyc", CAT, "site", ("source", "backup"), "low")
+D("Sikistirilmis kaynak ve yedek arsivleri", 'ext:tar | ext:tar.gz | ext:tgz | ext:zip | ext:rar | ext:7z inurl:backup | inurl:src | inurl:source | inurl:release', CAT, "site", ("backup", "source"), "medium")
+D("Dosya meta ve yapilandirma artıklari", "ext:lock | ext:sum | ext:mod | ext:log | ext:cache | ext:pid | ext:sock", CAT, "site", ("meta", "info"), "low")
+D("Acik dizin listeleme (uzantili)", 'intitle:"index of" (ext:pdf | ext:doc | ext:docx | ext:xls | ext:xlsx | ext:zip | ext:sql | ext:log)', CAT, "site", ("listing", "docs"), "medium")
+D("Gizli dosya ve nokta dosyalari", 'inurl:".env" | inurl:".git" | inurl:".svn" | inurl:".hg" | inurl:".DS_Store" | inurl:".htpasswd" | inurl:".htaccess"', CAT, "site", ("config", "meta", "secret"), "high")
+
 # Kisa bir kategori esleme tablosu (profil turetimi icin)
 CATEGORY_PROFILE_HINTS = {
     "Dizin Listeleme": ("exposed", "bugbounty"),
@@ -370,11 +516,19 @@ CATEGORY_PROFILE_HINTS = {
     "Web Sunucu & Hata Mesajlari": ("bugbounty", "exposed"),
     "Cihazlar & IoT": ("admin", "osint"),
     "Bulut & Depolama": ("exposed", "osint", "bugbounty"),
-    "DevOps & Altyapi": ("admin", "bugbounty", "exposed"),
+    "DevOps & Altyapi": ("admin", "bugbounty", "exposed", "devops"),
     "Kaynak Kod & Sizinti": ("osint", "exposed"),
     "OSINT & Sosyal": ("osint",),
     "Web Zafiyet & Bug Bounty": ("bugbounty",),
     "Ag & Altyapi Bilgisi": ("osint",),
+    "Modern Web & JS Sizintilari": ("bugbounty", "exposed", "osint"),
+    "Kimlik & Token (JWT/OAuth)": ("creds", "exposed", "bugbounty"),
+    "Kubernetes, Docker & CI/CD": ("admin", "exposed", "bugbounty", "devops"),
+    "Bulut & SaaS (AWS/Azure/GCP)": ("exposed", "creds", "osint"),
+    "Mobil & API Yuzeyi": ("bugbounty", "exposed", "osint"),
+    "Turkce OSINT & Kamu": ("osint", "exposed"),
+    "Tedarik Zinciri & Sizinti": ("osint", "exposed"),
+    "Dosya & Meta Sizintilari": ("exposed", "bugbounty"),
 }
 
 

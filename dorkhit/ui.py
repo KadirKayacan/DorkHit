@@ -89,38 +89,83 @@ def render_health_table(console: Console, healths: list[EngineHealth]) -> None:
 
 
 def render_recon(console: Console, data: dict[str, Any]) -> None:
+    source_bits = []
+    for name, info in (data.get("sources") or {}).items():
+        if isinstance(info, dict):
+            status = info.get("status", "")
+            mark = "✓" if status == "ok" else ("•" if status == "empty" else "✗")
+            source_bits.append(f"{name}:{info.get('count', 0)}{mark}")
+    brute = data.get("bruteforce") or {}
+    brute_text = ""
+    if brute.get("enabled"):
+        brute_text = f"\n[bold]Brute-force:[/bold] {brute.get('found', 0)} bulundu / {brute.get('checked', 0)} denendi (liste: {brute.get('wordlist_size', 0)})"
+    wildcard = data.get("wildcard") or {}
+    wildcard_text = ""
+    if wildcard.get("detected"):
+        wildcard_text = f"\n[bold]Wildcard DNS:[/bold] [yellow]var[/yellow] ({', '.join(wildcard.get('ips') or wildcard.get('cnames') or [])})"
     console.print(Panel(
         f"[bold]Hedef:[/bold] {data.get('domain')}\n"
         f"[bold]Alt alan adi:[/bold] {data.get('subdomain_count', 0)} "
         f"(kaynak: {data.get('subdomain_source') or '-'})\n"
-        f"[bold]Canli host:[/bold] {data.get('live_count', 0)}/{len(data.get('hosts') or [])}",
+        f"[bold]Canli host:[/bold] {data.get('live_count', 0)}/{sum(1 for h in (data.get('hosts') or []) if h.get('status_code'))}"
+        + brute_text + wildcard_text
+        + (f"\n[dim]Kaynak durumlari: {' | '.join(source_bits)}[/dim]" if source_bits else ""),
         title="Recon Ozeti", border_style="cyan", expand=False,
     ))
     if data.get("notes"):
         console.print("[yellow]" + "; ".join(data["notes"]) + "[/yellow]")
-    if data.get("subdomains"):
-        sub_table = Table(title="Alt Alan Adlari", header_style="bold cyan", show_lines=False)
-        for i in range(0, min(len(data["subdomains"]), 60), 3):
-            sub_table.add_row(*[data["subdomains"][i + j] if i + j < len(data["subdomains"]) else "" for j in range(3)])
-        console.print(sub_table)
+
+    dns = data.get("dns") or {}
+    if dns:
+        dns_lines = []
+        for rtype in ("A", "AAAA", "CNAME", "MX", "NS", "TXT"):
+            values = dns.get(rtype) or []
+            if values:
+                dns_lines.append(f"[bold]{rtype}:[/bold] {', '.join(str(v) for v in values[:6])}"
+                                 + (f" (+{len(values) - 6})" if len(values) > 6 else ""))
+        if dns_lines:
+            console.print(Panel("\n".join(dns_lines), title="Apex DNS Kayitlari (DoH)", border_style="cyan", expand=False))
+
+    details = data.get("subdomain_details") or []
+    if details:
+        table = Table(title=f"Alt Alan Adlari ({len(details)})", header_style="bold cyan", expand=True)
+        table.add_column("Host", ratio=3, overflow="fold")
+        table.add_column("Kaynaklar", ratio=2, overflow="fold")
+        table.add_column("IP / CNAME", ratio=3, overflow="fold")
+        table.add_column("Takeover", width=9, justify="center")
+        for item in details[:80]:
+            addrs = list(item.get("ips") or []) or list(item.get("cnames") or [])
+            addr = ", ".join(addrs[:3]) + (f" (+{len(addrs) - 3})" if len(addrs) > 3 else "") if addrs else "-"
+            flag = ""
+            if item.get("takeover_candidate"):
+                flag = f"[bold red]⚠ {truncate(item.get('takeover_service') or 'aday', 12)}[/bold red]"
+            table.add_row(item.get("host", ""), ", ".join(item.get("sources") or []) or "-", addr, flag or "-")
+        console.print(table)
+        if len(details) > 80:
+            console.print(f"[dim]... ve {len(details) - 80} alt alan adi daha (JSON ciktisinda tamami var).[/dim]")
+
     hosts = data.get("hosts") or []
     if hosts:
         table = Table(title="Canli Host Taramasi", header_style="bold cyan", expand=True)
         table.add_column("Host", ratio=2, overflow="fold")
         table.add_column("Durum", width=6, justify="right")
         table.add_column("Baslik", ratio=3, overflow="fold")
-        table.add_column("IP", width=16)
+        table.add_column("IP", width=15)
         table.add_column("Sunucu", ratio=1, overflow="fold")
+        table.add_column("Teknoloji", ratio=2, overflow="fold")
         shown = 0
         for item in hosts:
             if not item.get("status_code"):
                 continue
             code = int(item["status_code"])
             color = "green" if 200 <= code < 400 else "yellow" if code < 500 else "red"
+            tech = ", ".join(item.get("tech") or []) or "-"
+            takeover = f" [bold red]⚠{item.get('takeover_service') or 'takeover'}[/bold red]" if item.get("takeover_candidate") else ""
             table.add_row(item["host"], f"[{color}]{code}[/{color}]", truncate(item.get("page_title") or "-", 60),
-                          item.get("ip") or "-", truncate(item.get("server") or "-", 24))
+                          item.get("ip") or "-", truncate(item.get("server") or "-", 24),
+                          truncate(tech, 48) + takeover)
             shown += 1
-            if shown >= 50:
+            if shown >= 60:
                 break
         if shown:
             console.print(table)

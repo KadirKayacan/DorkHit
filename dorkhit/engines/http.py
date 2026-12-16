@@ -31,10 +31,11 @@ def detect_block_reason(text: str, url: str = "", status: int = 200) -> str:
         return "proxy_auth"
     low = (text or "").lower()
     url_low = (url or "").lower()
-    if "/sorry/" in url_low or "google.com/sorry" in url_low:
+    if "/sorry/" in url_low or "google.com/sorry" in url_low or "showcaptcha" in url_low:
         return "captcha"
     if status == 403:
-        if any(k in low for k in ("captcha", "just a moment", "attention required", "access denied")):
+        if any(k in low for k in ("captcha", "just a moment", "attention required", "access denied",
+                                  "anubis_challenge", "anubis_version", "ecosia firewall", "making sure you're not a bot")):
             return "challenge"
         return "forbidden"
     if any(k in low for k in ("unusual traffic", "our systems have detected", "not a robot", "recaptcha", "g-recaptcha", "hcaptcha")):
@@ -43,9 +44,11 @@ def detect_block_reason(text: str, url: str = "", status: int = 200) -> str:
         return "js_required"
     if ("before you continue" in low and "consent" in low) or "consent.google." in low:
         return "consent_wall"
-    if any(k in low for k in ("just a moment...", "checking your browser", "verifying your browser", "cf-chl", "security check - substation", "ddos-guard")):
+    if any(k in low for k in ("just a moment...", "checking your browser", "verifying your browser", "cf-chl",
+                              "security check - substation", "ddos-guard", "anubis_challenge", "anubis_version",
+                              "ecosia firewall", "making sure you're not a bot", "proof-of-work")):
         return "challenge"
-    if "captcha" in low and ("<title>captcha" in low or "captcha</title>" in low or "captcha image" in low):
+    if "captcha" in low and ("<title>captcha" in low or "captcha</title>" in low or "captcha image" in low or "verification" in low):
         return "captcha"
     return ""
 

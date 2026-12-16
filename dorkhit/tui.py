@@ -15,7 +15,7 @@ from rich.table import Table
 from .config import Config, parse_set_value
 from .dorks import DorkCatalog, fetch_sitedorks, get_sites
 from .engines import EngineManager
-from .query import generate_dorks
+from .query import build_query, generate_dorks, operator_variants, search_url, validate_query
 from .recon import run_recon
 from .report import export_scan, render_scans_table
 from .scanner import DEFAULT_RUN_OPTIONS, Scanner, print_scan_result
@@ -59,6 +59,7 @@ def _menu_table() -> Table:
         ("7", "Hedef kesfi (recon)", "Alt alan adlari, canli hostlar, Shodan InternetDB"),
         ("8", "Sistem durumu", "Motor sagligi, ayarlar, API anahtarlari"),
         ("9", "Ayarlar", "config.toml degerlerini gor/degistir"),
+        ("10", "Dork olusturucu", "Operatorlerden ozel dork ve yazim varyantlari uret"),
         ("0", "Cikis", "Programdan ayril"),
     ]
     for number, name, desc in rows:
@@ -70,7 +71,8 @@ def _action_search(cfg: Config, console: Console, store: Storage) -> None:
     query = _ask("Dork sorgusu", "site:example.com intitle:index.of")
     if not query:
         return
-    engine = _ask("Motor [auto/google/duckduckgo/bing/searx/brave/mojeek/yahoo]", cfg.get("general.engine", "auto") or "auto")
+    engine = _ask("Motor [auto/multi/google/duckduckgo/bing/searx/brave/mojeek/yahoo/startpage/ecosia/yandex/qwant/wiby]",
+                  cfg.get("general.engine", "auto") or "auto")
     deep = _confirm("Derin kaynaklar (Wayback, Common Crawl, URLScan) taransin mi?", False)
     verify = _confirm("Sonuclar HTTP ile dogrulansin mi?", False)
     smart = _confirm("Yetersiz sonucta sorgu otomatik gevsetilsin mi?", False)
@@ -178,12 +180,72 @@ def _action_recon(cfg: Config, console: Console) -> None:
     if not domain:
         return
     live = _confirm("Canli host taramasi yapilsin mi?", True)
-    data = run_recon(cfg, domain, live=live, timeout=float(cfg.get("general.timeout", 8) or 8))
+    brute = _confirm("Alt alan adi brute-force (kelime listesi + DoH) yapilsin mi?", False)
+    wordlist = ""
+    if brute:
+        wordlist = _ask("Kelime listesi dosyasi (bos=yerlesik liste)", "")
+    data = run_recon(cfg, domain, live=live, timeout=float(cfg.get("general.timeout", 8) or 8),
+                     brute=brute, wordlist=wordlist or None)
     render_recon(console, data)
     path = cfg.reports_dir / f"recon-{data.get('domain')}-{int(time.time())}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     console.print(f"[green][+] Recon JSON: {path}[/green]")
+    if _confirm("Bulunan alt alan adlariyla hizli dork taramasi baslatilsin mi?", False):
+        subs = data.get("subdomains") or []
+        if not subs:
+            console.print("[yellow]Alt alan adi bulunamadi.[/yellow]")
+            return
+        target_file = cfg.reports_dir / f"targets-{data.get('domain')}-{int(time.time())}.txt"
+        target_file.write_text("\n".join(subs) + "\n", encoding="utf-8")
+        console.print(f"[green][+] Hedef listesi: {target_file}[/green]")
+        console.print(f"[dim]Kullanmak icin: dorkhit scan --target-file {target_file} --profile quick --limit-queries 20[/dim]")
+
+
+def _action_build(cfg: Config, console: Console, store: Storage) -> None:
+    target = _ask("Hedef alan adi (site: icin, bos=yok)", "")
+    inurl = _ask("inurl: degeri (bos=yok)", "")
+    intitle = _ask("intitle: degeri (bos=yok)", "")
+    intext = _ask("intext: degeri (bos=yok)", "")
+    filetypes = _ask("Dosya uzantilari (virgulle, bos=yok)", "")
+    terms = _ask("Anahtar kelimeler (boslukla, bos=yok)", "")
+    phrases = _ask("Tam ifade (bos=yok)", "")
+    or_terms = _ask("OR alternatifleri (virgulle, bos=yok)", "")
+    excludes = _ask("Dislanacak alan adlari (virgulle, bos=yok)", "")
+    query = build_query(
+        site=target or None,
+        inurl=[inurl] if inurl else None,
+        intitle=[intitle] if intitle else None,
+        intext=[intext] if intext else None,
+        filetype=[filetypes] if filetypes else None,
+        terms=terms.split() if terms else None,
+        phrases=[phrases] if phrases else None,
+        or_terms=[o.strip() for o in or_terms.split(",") if o.strip()] or None,
+        exclude=[e.strip() for e in excludes.split(",") if e.strip()] or None,
+    )
+    if not query:
+        console.print("[yellow]Bos sorgu.[/yellow]")
+        return
+    variants = operator_variants(query, max_variants=3)
+    table = Table(title="Olusturulan Dork", header_style="bold cyan", expand=True)
+    table.add_column("#", width=4, justify="right", style="dim")
+    table.add_column("Sorgu", ratio=5, overflow="fold")
+    table.add_column("Turu", width=10)
+    table.add_row("1", query, "ana")
+    for idx, variant in enumerate(variants, start=2):
+        table.add_row(str(idx), variant, "varyant")
+    console.print(table)
+    for issue in validate_query(query):
+        color = {"error": "red", "warning": "yellow", "info": "cyan"}.get(issue.level, "white")
+        console.print(f"[{color}]{issue.level}:[/{color}] {issue.message}")
+    console.print(f"[dim]Google: {search_url(query, 'google')}[/dim]")
+    if _confirm("Bu sorguyu simdi aratalim mi?", False):
+        options = _default_options(cfg)
+        options.update({"engine": cfg.get("general.engine", "auto") or "auto"})
+        scanner = Scanner(cfg, store, console=console)
+        items = scanner.build_search_queries([query], options)
+        summary = scanner.run(items, options=options, kind="search")
+        print_scan_result(store, summary, console, show_results=15, show_snippet=True)
 
 
 def _action_status(cfg: Config, console: Console) -> None:
@@ -230,6 +292,7 @@ def interactive_menu(cfg: Config, console: Console, store: Storage) -> None:
         "7": lambda: _action_recon(cfg, console),
         "8": lambda: _action_status(cfg, console),
         "9": lambda: _action_settings(cfg, console),
+        "10": lambda: _action_build(cfg, console, store),
     }
     while True:
         console.print()

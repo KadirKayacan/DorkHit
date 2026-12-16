@@ -275,8 +275,20 @@ def extract_query_info(query: str) -> QueryInfo:
     return info
 
 
+def _target_domain(target: str) -> str:
+    """Hedefi kapsam icin normalize eder.
+
+    Sema/yol iceren URL girdilerinde 'www.' atilir; ancak ciplak 'www.example.com'
+    hedefi (ornek: recon'dan gelen alt alan adi) korunur.
+    """
+    raw = str(target or "").strip()
+    if raw and "://" not in raw and "/" not in raw and raw.lower().startswith("www."):
+        return raw.lower().strip(".")
+    return normalize_domain(raw) or raw.lower().strip(".")
+
+
 def target_placeholders(target: str) -> dict[str, str]:
-    domain = normalize_domain(target) or target.strip().lower()
+    domain = _target_domain(target)
     root = root_domain(domain) or domain
     name = root.split(".")[0] if root else ""
     org = name
@@ -305,14 +317,14 @@ def apply_scope(query: str, target: str | None, mode: str = "site") -> str:
     q = template_substitute(query, target).strip()
     if not target:
         return _WS_RE.sub(" ", q).strip()
-    domain = normalize_domain(target) or target
+    domain = _target_domain(target)
     if mode == "site":
-        low = q.lower()
-        if not re.search(r"(^|\s)-?site:", low):
+        # Negatif -site: ifadesi olumlu kapsam sayilmaz; yalnizca pozitif site: varsa ekleme.
+        if not re.search(r"(?:^|\s)site:", q, re.I):
             q = f"site:{domain} {q}".strip()
     elif mode == "inurl":
         low = q.lower()
-        if f"inurl:{domain}".lower() not in low and not re.search(r"(^|\s)-?site:", low):
+        if f"inurl:{domain}".lower() not in low and not re.search(r"(?:^|\s)site:", q, re.I):
             q = f"inurl:{domain} {q}".strip()
     return _WS_RE.sub(" ", q).strip()
 
@@ -418,6 +430,238 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
         if len(out) >= max_variants:
             break
     return out
+
+
+def apply_exclusions(query: str, excludes: list[str] | None) -> str:
+    """Sorguya `-site:domain` dislamalarini ekler (zaten varsa tekrar eklemez)."""
+    q = normalize_query_text(query)
+    if not excludes:
+        return q
+    low = q.lower()
+    for raw in excludes:
+        if not raw or not str(raw).strip():
+            continue
+        value = str(raw).strip()
+        if value.lower().startswith("-site:"):
+            domain = normalize_domain(value[6:]) or value[6:].strip().lower()
+        else:
+            domain = normalize_domain(value) or value.lower().strip(".")
+        if not domain:
+            continue
+        clause = f"-site:{domain}"
+        if clause in low:
+            continue
+        q = f"{q} {clause}".strip()
+        low = q.lower()
+    return normalize_query_text(q)
+
+
+def _quote_value(value: str) -> str:
+    """Operator degeri bosluk veya ozel karakter iceriyorsa tirnaklar."""
+    value = str(value).strip()
+    if not value:
+        return ""
+    if value.startswith('"') and value.endswith('"') and len(value) >= 2:
+        return value
+    if re.search(r"[\s|()]", value):
+        return '"' + value.replace('"', "") + '"'
+    return value
+
+
+def _is_operator_value(value: str) -> bool:
+    return bool(re.match(r"^[\w.*/:@-]+$", value))
+
+
+def build_query(
+    *,
+    site: str | list[str] | None = None,
+    inurl: list[str] | None = None,
+    intitle: list[str] | None = None,
+    intext: list[str] | None = None,
+    filetype: list[str] | None = None,
+    terms: list[str] | None = None,
+    phrases: list[str] | None = None,
+    or_terms: list[str] | None = None,
+    exclude: list[str] | None = None,
+    before: str | None = None,
+    after: str | None = None,
+    extra: list[str] | None = None,
+) -> str:
+    """Operatörlerden gecerli bir Google dork sorgusu kurar (dork olusturucu)."""
+    parts: list[str] = []
+
+    sites = [site] if isinstance(site, str) else list(site or [])
+    for raw in sites:
+        raw = str(raw).strip()
+        if not raw:
+            continue
+        if raw.lower().startswith("site:"):
+            parts.append(raw)
+        else:
+            domain = normalize_domain(raw) or raw.lower().strip(".")
+            if domain:
+                parts.append(f"site:{domain}")
+
+    for label, value in (("before", before), ("after", after)):
+        if value and str(value).strip():
+            parts.append(f"{label}:{str(value).strip()}")
+
+    for op_name, values in (("inurl", inurl), ("intitle", intitle), ("intext", intext)):
+        for value in values or []:
+            text = _quote_value(str(value))
+            if text:
+                parts.append(f"{op_name}:{text}")
+
+    exts: list[str] = []
+    for raw in filetype or []:
+        for part in re.split(r"[,\s]+", str(raw)):
+            cleaned = part.strip().lstrip(".").lower()
+            if cleaned and cleaned not in exts:
+                exts.append(cleaned)
+    if exts:
+        if len(exts) == 1:
+            parts.append(f"filetype:{exts[0]}")
+        else:
+            parts.append("(" + " | ".join(f"filetype:{e}" for e in exts) + ")")
+
+    if or_terms:
+        alternatives: list[str] = []
+        for value in or_terms:
+            text = _quote_value(str(value))
+            if text:
+                alternatives.append(text)
+        if len(alternatives) == 1:
+            parts.append(alternatives[0])
+        elif len(alternatives) > 1:
+            parts.append("(" + " | ".join(alternatives) + ")")
+
+    for value in terms or []:
+        text = str(value).strip()
+        if not text:
+            continue
+        parts.append(f'"{text}"' if " " in text else text)
+
+    for value in phrases or []:
+        text = str(value).strip().strip('"')
+        if text:
+            parts.append(f'"{text}"')
+
+    for raw in exclude or []:
+        value = str(raw).strip()
+        if not value:
+            continue
+        if value.lower().startswith("-site:"):
+            parts.append(value)
+        elif value.startswith("-"):
+            parts.append(value)
+        elif "." in value and " " not in value:
+            domain = normalize_domain(value) or value.lower()
+            if domain:
+                parts.append(f"-site:{domain}")
+        else:
+            parts.append(f'-"{value}"' if " " in value else f"-{value}")
+
+    for raw in extra or []:
+        value = str(raw).strip()
+        if value:
+            parts.append(value)
+
+    return normalize_query_text(" ".join(p for p in parts if p))
+
+
+def _transform_unquoted(text: str, fn) -> str:
+    """Cift tirnakli ifadelerin disindaki bolumlere fn uygular."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            out.append(fn("".join(buf)))
+            buf.clear()
+
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            flush()
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    break
+                j += 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        buf.append(ch)
+        i += 1
+    flush()
+    return "".join(out)
+
+
+def operator_variants(query: str, max_variants: int = 5) -> list[str]:
+    """Ayni anlama gelen farkli Google yazim varyantlari uretir (ext/filetype, OR/| ...)."""
+    original = normalize_query_text(query)
+    if not original or max_variants <= 0:
+        return []
+
+    variants: list[str] = []
+    seen = {original}
+
+    def add(candidate: str) -> None:
+        candidate = normalize_query_text(candidate)
+        if not candidate or candidate in seen:
+            return
+        if any(i.level == "error" for i in validate_query(candidate)):
+            return
+        seen.add(candidate)
+        variants.append(candidate)
+
+    has_ext = bool(re.search(r"\bext:", original, re.I))
+    has_ft = bool(re.search(r"\bfiletype:", original, re.I))
+
+    def to_filetype(text: str) -> str:
+        return _transform_unquoted(text, lambda s: re.sub(r"\bext:", "filetype:", s, flags=re.I))
+
+    def to_ext(text: str) -> str:
+        return _transform_unquoted(text, lambda s: re.sub(r"\bfiletype:", "ext:", s, flags=re.I))
+
+    def pipe_to_or(text: str) -> str:
+        return _transform_unquoted(text, lambda s: re.sub(r"\s*\|\s*", " OR ", s))
+
+    def or_to_pipe(text: str) -> str:
+        return _transform_unquoted(text, lambda s: re.sub(r"\s+OR\s+", " | ", s))
+
+    def strip_www(text: str) -> str:
+        return _transform_unquoted(text, lambda s: re.sub(r"\bsite:www\.", "site:", s, flags=re.I))
+
+    if has_ext:
+        add(to_filetype(original))
+    if has_ft:
+        add(to_ext(original))
+    if re.search(r"\|", original):
+        add(pipe_to_or(original))
+    if re.search(r"\sOR\s", original):
+        add(or_to_pipe(original))
+    if re.search(r"\bsite:www\.", original, re.I):
+        add(strip_www(original))
+
+    # Birlestirilmis varyant (ext/filetype + OR/pipe)
+    combo = original
+    if has_ext:
+        combo = to_filetype(combo)
+    elif has_ft:
+        combo = to_ext(combo)
+    if re.search(r"\|", combo):
+        combo = pipe_to_or(combo)
+    elif re.search(r"\sOR\s", combo):
+        combo = or_to_pipe(combo)
+    add(combo)
+
+    return variants[:max_variants]
 
 
 def generate_dorks(

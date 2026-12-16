@@ -73,3 +73,28 @@ DorkHit geliştirilmeden önce aşağıdaki açık kaynak projelerin README'leri
 | SiteDorks `WorldWide.csv` | 636 site indirildi. | `dorks update --sites` / `sites show sitedorks`. |
 
 Bu gözlemler IP'ye, bölgeye ve saate göre değişebilir. DorkHit'in tasarımı tek bir uç noktanın davranışına bağımlı olmamak üzerinedir: her katman başarısızlığını bir olay olarak kaydeder ve zincirdeki sonraki katmana devreder.
+
+## 9. Ek motor ve recon uç noktası testleri (16 Aralık 2026, ikinci tur)
+
+| Uç nokta / yöntem | Gözlem | DorkHit'te karşılığı |
+|---|---|---|
+| Qwant `api.qwant.com/v3/search/web` | HTTP 403, `{"status":"error","data":{"error_code":50}}` (anti-bot). | `QwantEngine`: 403/50 → `rate_limited`; JSON parser (`data.result.items`) hazır. |
+| Yep `api.yep.com/fs/2/search` | HTTP 403 Cloudflare "Attention Required" sayfası. | (Eklenmedi; Cloudflare arkasında.) |
+| Startpage `sp/search` | HTTP 200, 22 KB Anubis proof-of-work sayfası (`anubis_challenge`, `anubis_version`). | `StartpageEngine` + `detect_block_reason` içinde `anubis_challenge` → `challenge`. |
+| Ecosia `search?q=` | HTTP 403 "Ecosia Firewall". | `EcosiaEngine` + firewall tespiti. |
+| Ask.com `web?q=` | HTTP 404 (arama yolu değişmiş). | Eklenmedi. |
+| Yandex `search/?text=` | `showcaptchafast` captcha sayfasına yönlendirme. | `YandexEngine`: URL'de captcha → `blocked/captcha`; HTML parser hazır. |
+| Baidu `s?wd=` | 200, "安全验证码" (güvenlik captcha) sayfası. | Eklenmedi. |
+| Wiby `?q=linux` | HTTP 200, gerçek sonuçlar (`blockquote a.tlink`); bağımsız küçük web dizini. | `WibyEngine`; `multi` modunda canlı testte sonuç katkısı verdi. |
+| Mwmbl `?q=linux` | HTTP 200, 300 KB Svelte uygulama kabuğu; sonuçlar istemci tarafında yükleniyor (statik HTML'de sonuç yok). | Eklenmedi. |
+| Marginalia `search?query=` | 200 fakat yalnızca yardım/SSS içeriği; organik sonuç HTML'de yok. | Eklenmedi (önceki turda da kullanılamadı). |
+| URLScan `page.domain:*.example.com` | HTTP 403 (wildcard sorgusu reddedildi). | Recon'da standart `page.domain:` / `domain:` sorgusu kullanılır. |
+| `api.hackertarget.com/hostsearch` | 200; `example.com,172.66.147.243` ve `www.example.com,...`. | `src_hackertarget`. |
+| `rapiddns.io/subdomain/<domain>?full=1` | 200; ~97 KB HTML tablo (host, IP, A/AAAA/CNAME, tarih). | `src_rapiddns` + HTML tablo ayrıştırıcı. |
+| `dns.google/resolve` & `cloudflare-dns.com/dns-query` | 200 JSON; A/AAAA/MX/NS/TXT yanıtları (CNAME zinciri A yanıtı içinde). | `DohResolver` (iki uç nokta yedekli, önbellekli). |
+| `jldc.me/anubis/subdomains/...` | 301 → `jonlu.ca` üzerinde 403 Cloudflare. | Eklenmedi. |
+| `api.threatminer.org/v2/domain.php` | 522 (sunucu erişilemez). | Eklenmedi. |
+| Wayback `cdx?url=*.example.com` | 200 JSON; arşivlenmiş hostları döndürdü (zaman zaman 503). | `src_wayback` (isteğe bağlı pasif kaynak, kısa timeout). |
+| crt.sh | Zaman zaman 502 / bağlantı hatası. | Yedek CT kaynağı; hata `sources[crtsh]` içinde raporlanır. |
+
+Ek motorların engellenmesi DorkHit için beklenen bir durumdur: her biri kendi `blocked` nedenini (`challenge`, `captcha`, `rate_limited`) döndürür, cooldown'a alınır ve `multi` modunda diğer motorların sonuçlarını etkilemez. Residential IP, kendi proxy'si veya kendi SearXNG örneği kullananlar bu motorlardan ek sonuç alabilir.

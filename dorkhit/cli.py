@@ -21,7 +21,7 @@ from .dorks import DorkCatalog, category_names, fetch_sitedorks, get_sites, load
 from .enrich import wayback_availability
 from .engines import EngineManager
 from .models import QueryItem, ScanSummary
-from .query import expand_sites, generate_dorks, search_url, validate_query
+from .query import build_query, expand_sites, generate_dorks, operator_variants, search_url, validate_query
 from .recon import run_recon
 from .report import (
     build_report_data, export_scan, render_results_table, render_scan_summary,
@@ -32,7 +32,7 @@ from .storage import Storage
 from .ui import (
     banner, print_json, render_dorks_table, render_health_table, render_queries_table, render_recon, render_validation,
 )
-from .utils import normalize_domain, truncate
+from .utils import beautiful_host, normalize_domain, truncate
 from .web import serve_dashboard
 
 EPILOG = """\
@@ -50,8 +50,19 @@ Ornekler:
   dorkhit dorks update
   dorkhit dorks list --source ghdb --search "phpmyadmin"
 
-  # Alt alan adi + canli host + Shodan InternetDB kesfi
-  dorkhit recon -d example.com
+  # Tum motorlari ayni anda sorgula ve sonuclari birlestir (multi fan-out)
+  dorkhit search -q 'intitle:"index of" "parent directory"' -e multi
+
+  # Alt alan adi + DNS + canli host + teknoloji + Shodan InternetDB kesfi
+  dorkhit recon -d example.com --brute
+  dorkhit subdomains -d example.com --brute
+
+  # Operatorlerden ozel dork olustur ve yazim varyantlari uret
+  dorkhit build -t example.com --inurl admin --filetype env,ini --variants 3
+
+  # Recon JSON'undaki alt alan adlarini toplu taramaya ver
+  dorkhit recon -d example.com -o recon.json
+  dorkhit scan --target-file recon.json --profile quick --limit-queries 20
 
   # Sitedorks tarzi: bir dork'u onlarca sitede otomatik parcalayarak ara
   dorkhit sitescan -q '"password" filetype:pdf' --sites cloud,dev,paste
@@ -87,7 +98,11 @@ def add_global_flags(parser: argparse.ArgumentParser, suppress: bool = False) ->
 
 def add_run_options(parser: argparse.ArgumentParser, *, target_mode: bool = False) -> None:
     parser.add_argument("-e", "--engine", default=None,
-                        help="Motor: auto|google|duckduckgo|bing|searx|brave|mojeek|yahoo (varsayilan: auto)")
+                        help="Motor: auto|multi|google|duckduckgo|bing|searx|brave|mojeek|yahoo|startpage|ecosia|yandex|qwant|wiby (varsayilan: auto)")
+    parser.add_argument("--multi-engines", default=None, metavar="LISTE",
+                        help="multi modunda sorgulanacak motorlar (virgulle; ornek: duckduckgo,brave,mojeek,searx)")
+    parser.add_argument("--exclude-domain", action="append", default=None, metavar="ALANADI",
+                        help="Sonuclardan dislanacak alan adi; sorgulara -site:ALANADI eklenir (birden fazla)")
     parser.add_argument("-p", "--pages", type=int, default=None, help="Motor basina sayfa sayisi (varsayilan: 1)")
     parser.add_argument("--workers", type=int, default=None, help="Paralel sorgu sayisi (varsayilan: 3)")
     parser.add_argument("--timeout", type=float, default=None, help="HTTP zaman asimi (saniye)")
@@ -141,6 +156,9 @@ def build_context(args: argparse.Namespace) -> Ctx:
         cfg.set("general.captcha_bridge", True)
     if getattr(args, "insecure", False):
         cfg.set("general.insecure", True)
+    multi_engines = getattr(args, "multi_engines", None)
+    if multi_engines:
+        cfg.set("general.multi_engines", [m.strip().lower() for m in str(multi_engines).split(",") if m.strip()])
     headers = getattr(args, "header", None)
     if headers:
         merged = dict(cfg.get("general.headers", {}) or {})
@@ -185,6 +203,7 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
         "auto_report": (not bool(getattr(args, "no_report", False))) and bool(cfg.get("general.auto_report", True)),
         "stream_jsonl": getattr(args, "stream_jsonl", None) or "",
         "target": "",
+        "exclude_domains": [d.strip() for d in (getattr(args, "exclude_domain", None) or []) if d.strip()],
     }
 
 
@@ -251,10 +270,76 @@ def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
         store.close()
 
 
+def _load_scan_targets(raw_targets: list[str] | None, target_file: str | None) -> list[str]:
+    """-t degerlerini ve (varsa) hedef dosyasini normalize edilmis tekil hedeflere cevirir.
+
+    Hedef dosyasi: satir bazli liste, JSON dizi veya DorkHit recon JSON'u
+    ({"domain": "...", "subdomains": [...]}) olabilir.
+    """
+    targets: list[str] = []
+
+    def add(value: str, keep_www: bool = False) -> None:
+        raw = str(value or "").strip()
+        if not raw:
+            return
+        candidate = raw if "://" in raw else "http://" + raw
+        host = beautiful_host(candidate).strip(".")
+        if not host:
+            return
+        if not keep_www and host.startswith("www."):
+            host = host[4:]
+        if host and host not in targets:
+            targets.append(host)
+
+    for raw in raw_targets or []:
+        add(raw)
+    if target_file:
+        path = Path(target_file).expanduser()
+        if not path.exists():
+            raise FileNotFoundError(f"Hedef dosyasi bulunamadi: {path}")
+        text = path.read_text(encoding="utf-8", errors="ignore").strip()
+        parsed: Any = None
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("subdomains"), list):
+            if parsed.get("domain"):
+                add(str(parsed["domain"]))
+            for item in parsed["subdomains"]:
+                if isinstance(item, str):
+                    add(item, keep_www=True)
+        elif isinstance(parsed, dict) and isinstance(parsed.get("subdomain_details"), list):
+            for item in parsed["subdomain_details"]:
+                if isinstance(item, dict) and item.get("host"):
+                    add(str(item["host"]), keep_www=True)
+        elif isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, str):
+                    add(item, keep_www=True)
+                elif isinstance(item, dict):
+                    for key in ("host", "domain", "target"):
+                        if item.get(key):
+                            add(str(item[key]), keep_www=True)
+                            break
+        else:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                for token in line.replace(",", " ").split():
+                    add(token, keep_www=True)
+    return targets
+
+
 def cmd_scan(args: argparse.Namespace, ctx: Ctx) -> int:
-    target = normalize_domain(args.target)
-    if not target:
-        ctx.console.print("[red]Gecerli bir hedef alan adi girin: -t example.com[/red]")
+    try:
+        targets = _load_scan_targets(args.target, getattr(args, "target_file", None))
+    except FileNotFoundError as exc:
+        ctx.console.print(f"[red]{exc}[/red]")
+        return 2
+    if not targets:
+        ctx.console.print("[red]Gecerli bir hedef alan adi girin: -t example.com veya --target-file hedefler.txt[/red]")
         return 2
     options = build_run_options(args, ctx.cfg)
     options.update({
@@ -271,27 +356,57 @@ def cmd_scan(args: argparse.Namespace, ctx: Ctx) -> int:
     try:
         scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=quiet)
         if args.dry_run:
-            items, build_info = scanner.build_target_queries(target, args.profile, options)
+            dry_results: list[dict[str, Any]] = []
+            for target in targets:
+                items, build_info = scanner.build_target_queries(target, args.profile, options)
+                if args.json_output:
+                    dry_results.append({"info": build_info, "target": target, "profile": args.profile,
+                                        "queries": [item.to_dict() for item in items]})
+                elif args.silent:
+                    for item in items:
+                        print(item.query)
+                else:
+                    ctx.console.print(Panel(
+                        f"[bold]Hedef:[/bold] {target}    [bold]Profil:[/bold] {args.profile}    "
+                        f"[bold]Kaynak:[/bold] {args.source}\n"
+                        f"Katalog eslesmesi: {build_info.get('catalog_matches', 0)} • Gecerli sorgu: {build_info.get('total', 0)}"
+                        + (f" • Atlandi: {build_info.get('skipped_invalid')}" if build_info.get("skipped_invalid") else ""),
+                        title="Kuru Calistirma (dry-run)", border_style="cyan", expand=False,
+                    ))
+                    render_queries_table(ctx.console, items, limit=args.show if args.show > 0 else 60)
             if args.json_output:
-                print_json({"info": build_info, "target": target, "profile": args.profile,
-                            "queries": [item.to_dict() for item in items]})
-            elif args.silent:
-                for item in items:
-                    print(item.query)
-            else:
-                ctx.console.print(Panel(
-                    f"[bold]Hedef:[/bold] {target}    [bold]Profil:[/bold] {args.profile}    "
-                    f"[bold]Kaynak:[/bold] {args.source}\n"
-                    f"Katalog eslesmesi: {build_info.get('catalog_matches', 0)} • Gecerli sorgu: {build_info.get('total', 0)}"
-                    + (f" • Atlandi: {build_info.get('skipped_invalid')}" if build_info.get("skipped_invalid") else ""),
-                    title="Kuru Calistirma (dry-run)", border_style="cyan", expand=False,
-                ))
-                render_queries_table(ctx.console, items, limit=args.show if args.show > 0 else 60)
+                print_json(dry_results[0] if len(dry_results) == 1 else dry_results)
             return 0
-        summary = scanner.scan_target(target, args.profile, options)
-        if summary.queries_total == 0:
-            ctx.console.print("[yellow]Bu profil/filtrelerle sorgu uretilmedi. 'dorkhit dorks stats' ile profilleri kontrol edin.[/yellow]")
-        return _emit_scan_output(store, summary, args, ctx)
+
+        summaries: list[ScanSummary] = []
+        for target in targets:
+            summary = scanner.scan_target(target, args.profile, options)
+            if summary.queries_total == 0 and not quiet:
+                ctx.console.print("[yellow]Bu profil/filtrelerle sorgu uretilmedi. 'dorkhit dorks stats' ile profilleri kontrol edin.[/yellow]")
+            summaries.append(summary)
+        if len(summaries) == 1:
+            return _emit_scan_output(store, summaries[0], args, ctx)
+        if args.json_output:
+            payload = []
+            for summary in summaries:
+                payload.append({
+                    "summary": summary.to_dict(), "results": store.get_results(summary.scan_id),
+                    "output_files": summary.output_files,
+                })
+            print_json({"scans": payload})
+        elif args.silent:
+            seen_urls: set[str] = set()
+            for summary in summaries:
+                for row in store.get_results(summary.scan_id):
+                    url = row.get("url") or ""
+                    if url and url not in seen_urls:
+                        seen_urls.add(url)
+                        print(url)
+        else:
+            for summary in summaries:
+                print_scan_result(store, summary, ctx.console, show_results=int(args.show or 20),
+                                  show_snippet=bool(args.snippets))
+        return 0
     finally:
         store.close()
 
@@ -480,31 +595,189 @@ def cmd_generate(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+OPERATOR_HELP = [
+    ("site:", "Belirli alan adi / alt alan adi", "site:example.com"),
+    ("inurl:", "URL'de gecen ifade", "inurl:admin"),
+    ("intitle:", "Sayfa basliginda gecen ifade", 'intitle:"index of"'),
+    ("intext:", "Sayfa metninde gecen ifade", 'intext:"password"'),
+    ("filetype: / ext:", "Dosya uzantisi", "filetype:pdf, ext:sql"),
+    ('"..."', "Tam ifade eslesmesi", '"confidential report"'),
+    ("| veya OR", "Alternatiflerden herhangi biri", "ext:env | ext:ini"),
+    ("-", "Negasyon / dislama", "-site:github.com"),
+    ("( )", "Gruplama", '(site:a.com OR site:b.com)'),
+    ("before: / after:", "Tarih araligi (YYYY-MM-DD)", "after:2025-01-01"),
+    ("AROUND(n)", "Yakinlik aramasi", "admin AROUND(3) login"),
+    ("source: / inanchor:", "Kaynak / baglanti metni", 'inanchor:"giris"'),
+]
+
+
+def _load_domain_list(args: argparse.Namespace) -> list[str]:
+    domains: list[str] = []
+
+    def add(raw: str) -> None:
+        domain = normalize_domain(raw)
+        if domain and domain not in domains:
+            domains.append(domain)
+
+    for raw in getattr(args, "domain", None) or []:
+        add(raw)
+    file_path = getattr(args, "file", None)
+    if file_path:
+        path = Path(file_path).expanduser()
+        if not path.exists():
+            raise FileNotFoundError(f"Domain dosyasi bulunamadi: {path}")
+        text = path.read_text(encoding="utf-8", errors="ignore").strip()
+        parsed: Any = None
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, str):
+                    add(item)
+                elif isinstance(item, dict) and item.get("domain"):
+                    add(str(item["domain"]))
+        elif isinstance(parsed, dict) and parsed.get("domain"):
+            add(str(parsed["domain"]))
+        else:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                for token in line.replace(",", " ").split():
+                    add(token)
+    return domains
+
+
+def _resolve_output_paths(output_arg: str | None, domains: list[str], reports_dir: Path, ts: int) -> list[Path | None]:
+    if not output_arg:
+        return [reports_dir / f"recon-{d}-{ts}.json" for d in domains]
+    base = Path(output_arg).expanduser()
+    if len(domains) == 1:
+        return [base]
+    if "{domain}" in str(output_arg):
+        return [Path(str(output_arg).replace("{domain}", d)).expanduser() for d in domains]
+    if base.suffix.lower() != ".json" or (base.exists() and base.is_dir()):
+        return [base / f"recon-{d}.json" for d in domains]
+    return [base.parent / f"{base.stem}-{d}{base.suffix}" for d in domains]
+
+
 def cmd_recon(args: argparse.Namespace, ctx: Ctx) -> int:
-    domain = normalize_domain(args.domain)
-    if not domain:
-        ctx.console.print("[red]Gecerli bir alan adi girin: -d example.com[/red]")
+    try:
+        domains = _load_domain_list(args)
+    except FileNotFoundError as exc:
+        ctx.console.print(f"[red]{exc}[/red]")
         return 2
-    data = run_recon(
-        ctx.cfg, domain, live=not args.no_live,
-        timeout=float(args.timeout or ctx.cfg.get("general.timeout", 8) or 8),
-        workers=int(args.workers or 8), max_hosts=int(args.max_hosts or 0),
-        check_shodan=not args.no_shodan,
+    if not domains:
+        ctx.console.print("[red]Gecerli bir alan adi girin: -d example.com veya -f domains.txt[/red]")
+        return 2
+    sources = None
+    raw_sources = getattr(args, "sources", None)
+    if raw_sources:
+        sources = [s.strip().lower() for s in str(raw_sources).split(",") if s.strip()]
+    json_mode = bool(getattr(args, "json_output", False))
+    ts = int(time.time())
+    output_arg = getattr(args, "output", None)
+    paths = _resolve_output_paths(output_arg, domains, ctx.cfg.reports_dir, ts)
+    if json_mode and not output_arg:
+        paths = [None] * len(domains)
+    results: list[dict[str, Any]] = []
+    written: list[str] = []
+    keyword_args = dict(
+        live=not bool(getattr(args, "no_live", False)),
+        timeout=float(getattr(args, "timeout", None) or ctx.cfg.get("general.timeout", 8) or 8),
+        workers=int(getattr(args, "workers", None) or 8),
+        max_hosts=int(getattr(args, "max_hosts", 0) or 0),
+        check_shodan=not bool(getattr(args, "no_shodan", False)),
+        brute=bool(getattr(args, "brute", False)),
+        wordlist=getattr(args, "wordlist", None),
+        sources=sources,
+        resolve_dns=not bool(getattr(args, "no_doh", False)),
+        max_dns_hosts=int(getattr(args, "max_dns_hosts", None) or 250),
     )
-    output_path = None
+    for domain, path in zip(domains, paths):
+        data = run_recon(ctx.cfg, domain, **keyword_args)
+        results.append(data)
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+            written.append(str(path))
+        if not json_mode:
+            render_recon(ctx.console, data)
+            if path is not None:
+                ctx.console.print(f"[green][+] Recon JSON: {path}[/green]")
+    if json_mode:
+        print_json(results[0] if len(results) == 1 else results)
+    return 0
+
+
+def cmd_subdomains(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Yalnizca alt alan adi + DNS kesfi (HTTP/SHODAN olmadan)."""
+    args.no_live = True
+    args.no_shodan = True
+    return cmd_recon(args, ctx)
+
+
+def cmd_build(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Operator tabanli dork olusturucu ve yazim varyantlari."""
+    if getattr(args, "list_operators", False):
+        if args.json_output:
+            print_json([{"operator": op, "description": desc, "example": ex} for op, desc, ex in OPERATOR_HELP])
+            return 0
+        table = Table(title="Desteklenen Dork Operatorleri", header_style="bold cyan", expand=True)
+        table.add_column("Operator", style="bold cyan", no_wrap=True)
+        table.add_column("Aciklama", ratio=2)
+        table.add_column("Ornek", ratio=2)
+        for op, desc, ex in OPERATOR_HELP:
+            table.add_row(op, desc, ex)
+        ctx.console.print(table)
+        return 0
+
+    sites = list(args.site or [])
+    if getattr(args, "target", None) and not sites:
+        sites = [args.target]
+    query = build_query(
+        site=sites, inurl=args.inurl, intitle=args.intitle, intext=args.intext,
+        filetype=args.filetype, terms=args.term, phrases=args.phrase, or_terms=args.or_term,
+        exclude=args.exclude, before=args.before, after=args.after, extra=args.extra,
+    )
+    if not query:
+        ctx.console.print("[red]En az bir operator veya terim gerekli. Ornek: dorkhit build -t example.com --inurl admin --filetype env[/red]")
+        return 2
+    variants = operator_variants(query, max_variants=int(args.variants or 0)) if args.variants else []
+    queries = variants if getattr(args, "only_variants", False) and variants else ([query] + variants)
+    issues = validate_query(query)
+    fmt = (args.format or "table").lower()
     if args.output:
-        output_path = Path(args.output).expanduser()
-    elif not args.json_output:
-        output_path = ctx.cfg.reports_dir / f"recon-{domain}-{int(time.time())}.json"
-    if output_path:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    if args.json_output:
-        print_json(data)
-    else:
-        render_recon(ctx.console, data)
-        if output_path:
-            ctx.console.print(f"[green][+] Recon JSON: {output_path}[/green]")
+        path = Path(args.output).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "json" or args.json_output:
+            path.write_text(json.dumps({"query": query, "variants": variants, "queries": queries,
+                                        "issues": [i.__dict__ for i in issues]}, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            path.write_text("\n".join(queries) + "\n", encoding="utf-8")
+        ctx.console.print(f"[green][+] {len(queries)} sorgu yazildi: {path}[/green]")
+        return 0
+    if args.json_output or fmt == "json":
+        print_json({"query": query, "variants": variants, "queries": queries,
+                    "issues": [i.__dict__ for i in issues]})
+        return 0
+    if fmt == "txt":
+        for item in queries:
+            print(item)
+        return 0
+    table = Table(title="Olusturulan Dork", header_style="bold cyan", expand=True)
+    table.add_column("#", justify="right", style="dim", width=4)
+    table.add_column("Sorgu", ratio=5, overflow="fold")
+    table.add_column("Turu", width=12)
+    for idx, item in enumerate(queries, start=1):
+        table.add_row(str(idx), item, "ana sorgu" if item == query else "varyant")
+    ctx.console.print(table)
+    for issue in issues:
+        color = {"error": "red", "warning": "yellow", "info": "cyan"}.get(issue.level, "white")
+        ctx.console.print(f"[{color}]{issue.level}:[/{color}] {issue.message}")
+    ctx.console.print(f"[dim]Google: {search_url(query, 'google')}[/dim]")
     return 0
 
 
@@ -814,8 +1087,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_search)
 
     # scan
-    p = new_sub("scan", "Hedef alan adi icin katalog tabanli toplu dork taramasi")
-    p.add_argument("-t", "--target", required=True, help="Hedef alan adi veya URL (ornek: example.com)")
+    p = new_sub("scan", "Hedef alan adi/lar icin katalog tabanli toplu dork taramasi")
+    p.add_argument("-t", "--target", action="append", default=[], metavar="ALANADI",
+                   help="Hedef alan adi veya URL (birden fazla -t verilebilir)")
+    p.add_argument("--target-file", default=None, metavar="DOSYA",
+                   help="Hedef listesi: satir bazli metin, JSON dizi veya DorkHit recon JSON'u (alt alan adlariyla)")
     p.add_argument("--profile", default="bugbounty",
                    help="Dork profili: quick, bugbounty, osint, admin, exposed, creds, full, ghdb (varsayilan: bugbounty)")
     p.add_argument("--source", default="builtin", choices=["builtin", "custom", "ghdb", "all"],
@@ -892,17 +1168,63 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", default=None, help="Cikti dosyasi")
     p.set_defaults(func=cmd_generate)
 
+    # build (dork olusturucu)
+    p = new_sub("build", "Operatorlerden dork olustur ve yazim varyantlari uret", aliases=["query", "builder"])
+    p.add_argument("-t", "--target", default=None, help="Hedef alan adi (site: olarak eklenir)")
+    p.add_argument("--site", action="append", default=[], help="site: degeri (birden fazla)")
+    p.add_argument("--inurl", action="append", default=[], help="inurl: degeri")
+    p.add_argument("--intitle", action="append", default=[], help="intitle: degeri")
+    p.add_argument("--intext", action="append", default=[], help="intext: degeri")
+    p.add_argument("--filetype", action="append", default=[], help="Dosya uzantisi (virgulle birden fazla: pdf,docx)")
+    p.add_argument("--term", action="append", default=[], help="Serbest anahtar kelime")
+    p.add_argument("--phrase", action="append", default=[], help="Tam ifade (tirnaklanir)")
+    p.add_argument("--or-term", dest="or_term", action="append", default=[], help="OR alternatifi (birden fazla verilebilir)")
+    p.add_argument("--exclude", action="append", default=[], help="Disharida tutulacak alan adi/terim")
+    p.add_argument("--before", default=None, metavar="YYYY-MM-DD", help="before: tarih filtresi")
+    p.add_argument("--after", default=None, metavar="YYYY-MM-DD", help="after: tarih filtresi")
+    p.add_argument("--extra", action="append", default=[], help="Ham operator/terim (ornek: 'AROUND(3)')")
+    p.add_argument("--variants", nargs="?", type=int, const=5, default=0, metavar="N",
+                   help="Ayni anlama gelen yazim varyantlari uret (varsayilan 5)")
+    p.add_argument("--only-variants", action="store_true", help="Yalnizca varyantlari yazdir")
+    p.add_argument("--list-operators", action="store_true", help="Desteklenen operator referansini goster")
+    p.add_argument("--format", default="table", choices=["table", "txt", "json"], help="Cikti bicimi")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.add_argument("-o", "--output", default=None, help="Cikti dosyasi")
+    p.set_defaults(func=cmd_build)
+
     # recon
-    p = new_sub("recon", "Hedef kesfi: pasif alt alan adlari, canli hostlar, Shodan InternetDB")
-    p.add_argument("-d", "--domain", required=True, help="Hedef alan adi")
-    p.add_argument("--no-live", action="store_true", help="Canli HTTP taramasini atla (yalnizca pasif alt alan adlari)")
+    p = new_sub("recon", "Hedef kesfi: coklu kaynak alt alan adlari, DoH DNS, canli hostlar, teknoloji, Shodan InternetDB")
+    p.add_argument("-d", "--domain", action="append", default=[], metavar="ALANADI", help="Hedef alan adi (birden fazla verilebilir)")
+    p.add_argument("-f", "--file", default=None, metavar="DOSYA", help="Hedef alan adi listesi dosyasi")
+    p.add_argument("--no-live", action="store_true", help="Canli HTTP taramasini atla (alt alan adi + DNS kesfi)")
     p.add_argument("--no-shodan", action="store_true", help="Shodan InternetDB sorgusunu atla")
-    p.add_argument("--workers", type=int, default=8, help="Paralel host sayisi (varsayilan: 8)")
-    p.add_argument("--timeout", type=float, default=None, help="HTTP zaman asimi (saniye)")
-    p.add_argument("--max-hosts", type=int, default=0, help="En fazla kac host taranacak (0=sinirsiz)")
-    p.add_argument("-o", "--output", default=None, help="JSON cikti dosyasi")
+    p.add_argument("--no-doh", action="store_true", help="DoH DNS cozumlemesini ve apex DNS kayitlarini atla")
+    p.add_argument("--brute", action="store_true", help="Kelime listesi ile aktif alt alan adi brute-force (DoH)")
+    p.add_argument("--wordlist", default=None, metavar="DOSYA", help="Brute-force kelime listesi (varsayilan: yerlesik liste)")
+    p.add_argument("--sources", default=None, metavar="LISTE",
+                   help="Pasif kaynaklar: certspotter,crtsh,hackertarget,rapiddns,urlscan,wayback (varsayilan: hepsi)")
+    p.add_argument("--workers", type=int, default=8, help="Paralel HTTP/brute is parcacigi (varsayilan: 8)")
+    p.add_argument("--timeout", type=float, default=None, help="Zaman asimi (saniye)")
+    p.add_argument("--max-hosts", type=int, default=0, help="HTTP ile taranacak en fazla host (0=sinirsiz)")
+    p.add_argument("--max-dns-hosts", type=int, default=250, help="DoH ile cozulecek en fazla host (varsayilan: 250)")
+    p.add_argument("-o", "--output", default=None, help="JSON cikti dosyasi (coklu hedefte dizin veya {domain} iceren yol)")
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_recon)
+
+    # subdomains (recon'un yalnizca alt alan adi + DNS modu)
+    p = new_sub("subdomains", "Alt alan adi kesfi: pasif kaynaklar + DoH + istege bagli brute-force")
+    p.add_argument("-d", "--domain", action="append", default=[], metavar="ALANADI", help="Hedef alan adi (birden fazla verilebilir)")
+    p.add_argument("-f", "--file", default=None, metavar="DOSYA", help="Hedef alan adi listesi dosyasi")
+    p.add_argument("--brute", action="store_true", help="Kelime listesi ile aktif brute-force (DoH)")
+    p.add_argument("--wordlist", default=None, metavar="DOSYA", help="Brute-force kelime listesi")
+    p.add_argument("--sources", default=None, metavar="LISTE", help="Pasif kaynaklar (virgulle)")
+    p.add_argument("--no-doh", action="store_true", help="DoH DNS cozumlemesini atla")
+    p.add_argument("--workers", type=int, default=16, help="Brute-force paralellik (varsayilan: 16)")
+    p.add_argument("--timeout", type=float, default=None, help="Zaman asimi (saniye)")
+    p.add_argument("--max-dns-hosts", type=int, default=250, help="DoH ile cozulecek en fazla host")
+    p.add_argument("-o", "--output", default=None, help="JSON cikti dosyasi")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.set_defaults(func=cmd_subdomains)
 
     # report
     p = new_sub("report", "Kayitli bir taramanin raporunu uret (html/json/csv/md/txt/jsonl)")

@@ -153,6 +153,55 @@ print(sid)
         res = run_cli(["search"], self.ws)
         self.assertNotEqual(res.returncode, 0)
 
+    def test_build_command_and_variants(self):
+        res = run_cli(["build", "-t", "example.com", "--inurl", "admin", "--filetype", "env,ini",
+                       "--variants", "3", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["query"], "site:example.com inurl:admin (filetype:env | filetype:ini)")
+        self.assertEqual(len(payload["variants"]), 3)
+        self.assertTrue(any("filetype:env OR filetype:ini" in v for v in payload["variants"]))
+        res = run_cli(["build", "--list-operators", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        operators = [row["operator"] for row in json.loads(res.stdout)]
+        self.assertIn("site:", operators)
+        self.assertIn("intitle:", operators)
+        res = run_cli(["build", "--term", "secret", "--phrase", "index of", "--format", "txt"], self.ws)
+        self.assertEqual(res.stdout.strip(), 'secret "index of"')
+
+    def test_scan_multiple_targets_and_exclusions_dry_run(self):
+        res = run_cli(["scan", "-t", "example.com", "-t", "example.org", "--profile", "quick",
+                       "--exclude-domain", "github.com", "--dry-run", "--json", "--limit-queries", "1"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(len(payload), 2)
+        self.assertEqual([p["target"] for p in payload], ["example.com", "example.org"])
+        query = payload[0]["queries"][0]["query"]
+        self.assertIn("site:example.com", query)
+        self.assertIn("-site:github.com", query)
+        self.assertIn("site:example.org", payload[1]["queries"][0]["query"])
+
+    def test_scan_target_file_from_recon_json(self):
+        recon_file = Path(self.tmp.name) / "recon.json"
+        recon_file.write_text(json.dumps({
+            "domain": "example.com", "subdomains": ["www.example.com", "api.example.com"],
+            "subdomain_details": [],
+        }), encoding="utf-8")
+        res = run_cli(["scan", "--target-file", str(recon_file), "--profile", "quick", "--dry-run",
+                       "--silent"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lines = [l for l in res.stdout.splitlines() if l.strip()]
+        self.assertTrue(any("site:example.com" in l for l in lines))
+        self.assertTrue(any("site:www.example.com" in l for l in lines))
+        self.assertTrue(any("site:api.example.com" in l for l in lines))
+        self.assertEqual(res.stderr, "")
+
+    def test_subdomains_help(self):
+        res = run_cli(["subdomains", "--help"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("--brute", res.stdout)
+        self.assertIn("--wordlist", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

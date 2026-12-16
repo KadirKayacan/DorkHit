@@ -18,7 +18,8 @@ from .dorks.catalog import DorkCatalog
 from .engines import ChainEvent, EngineManager
 from .models import QueryItem, ScanSummary, SearchResult
 from .query import (
-    apply_scope, extract_query_info, normalize_query_text, relax_variants, scope_query_items, validate_query,
+    apply_exclusions, apply_scope, extract_query_info, normalize_query_text, relax_variants,
+    scope_query_items, validate_query,
 )
 from .report import build_report_data, export_scan, render_events, render_scan_summary, render_results_table
 from .storage import Storage
@@ -46,6 +47,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "target": "",
     "label": "",
     "auto_report": True,
+    "exclude_domains": [],
 }
 
 
@@ -120,11 +122,12 @@ class Scanner:
             items.append(QueryItem(query=normalize_query_text(query), source="extra", title=raw[:60], category="Ek Sorgu"))
 
         # Gecersiz (error seviyeli) sorgulari at, tekrarlari birlestir
+        exclusions = list(options.get("exclude_domains") or [])
         valid: list[QueryItem] = []
         seen: set[str] = set()
         skipped = 0
         for item in items:
-            query = normalize_query_text(item.query)
+            query = apply_exclusions(normalize_query_text(item.query), exclusions)
             if not query:
                 continue
             issues = validate_query(query)
@@ -149,8 +152,9 @@ class Scanner:
     def build_search_queries(self, queries: list[str], options: dict[str, Any]) -> list[QueryItem]:
         items: list[QueryItem] = []
         seen: set[str] = set()
+        exclusions = list(options.get("exclude_domains") or [])
         for raw in queries:
-            query = normalize_query_text(raw)
+            query = apply_exclusions(normalize_query_text(raw), exclusions)
             if not query:
                 continue
             if query in seen:

@@ -51,17 +51,17 @@ Bu belge DorkHit'in iç yapısını, bir sorgunun uçtan uca nasıl işlendiğin
 | `config.py` | Varsayılanlar + `~/.dorkhit/config.toml` + ortam değişkenleri; `Config.get("bolum.anahtar")`. |
 | `query.py` | Operatör tokenizer'ı, doğrulama, `extract_query_info`, şablon/scope uygulama, `expand_sites`, `relax_variants`, `generate_dorks`. |
 | `relevance.py` | `filter_relevant(results, query)`: site/negatif site/filetype/keyword kısıtlarına göre sonuç süzme. |
-| `scanner.py` | Sorgu seti üretme, paralel yürütme, `--smart` gevşetme, `--deep` çağrıları, doğrulama, kesme/resume, rapor tetikleme. |
+| `scanner.py` | Sorgu seti üretme (çoklu hedef, `--exclude-domain`), paralel yürütme, `--smart` gevşetme, `--deep` çağrıları, doğrulama, kesme/resume, rapor tetikleme. |
 | `storage.py` | SQLite şeması ve thread-safe CRUD; URL tekilleştirme + `seen_in` birleştirme. |
-| `enrich.py` | `verify_url` (HTTP durum/başlık/sunucu/içerik tipi), `verify_result_rows`, `wayback_availability`, `resolve_ip`. |
-| `report.py` | `build_report_data` istatistikleri; konsol tabloları; HTML/JSON/JSONL/CSV/MD/TXT üreticileri. |
-| `recon.py` | Alt alan adı + canlı host + Shodan InternetDB orkestrasyonu. |
+| `enrich.py` | `verify_url` (HTTP durum/başlık/sunucu/içerik tipi + teknoloji parmak izi), `verify_result_rows`, `wayback_availability`, `resolve_ip`. |
+| `subdomains.py` | Pasif alt alan adı kaynakları (certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback), `DohResolver` (Google/Cloudflare), wildcard tespitli brute-force, takeover CNAME parmak izleri. |
+| `recon.py` | Alt alan adı + DoH DNS + canlı host + teknoloji + Shodan InternetDB orkestrasyonu; çoklu domain. |
 | `web.py` | SQLite'tan her istekte taze rapor üreten `ThreadingHTTPServer`. |
 | `htmlutil.py` | Bağımlılıksız DOM çözücü (`Node`, `parse_html`); script/style metnini atar, kapanmamış etiketleri tolere eder. |
 | `utils.py` | Yönlendirme çözme (`unwrap_url`), kanonik URL, kök alan adı, proxy havuzu, `RateLimiter`, UA listesi. |
 | `models.py` | `SearchResult`, `EngineResponse`, `Dork`, `QueryItem`, `ChainEvent`, `ScanSummary`. |
 | `engines/*` | Motor uygulamaları + `EngineManager` + indeks/arşiv kaynakları. |
-| `dorks/*` | 271 yerleşik dork, GHDB/özel dosya kataloğu, site koleksiyonları. |
+| `dorks/*` | 377 yerleşik dork, GHDB/özel dosya kataloğu, site koleksiyonları. |
 
 ## 3. Sorgu yaşam döngüsü
 
@@ -151,7 +151,47 @@ Hiçbir kısıt yoksa tüm sonuçlar korunur. Bu filtre özellikle veri merkezi 
 3. `config.toml`
 4. `DEFAULTS` (`config.py`)
 
-## 9. Bilinen sınırlar
+## 9. Çoklu motor (`multi`) akışı
+
+`EngineManager.search_chain(engine="multi")` çağrısı:
+
+1. `resolve_chain("multi")` → `config.general.multi_engines` (boşsa `AUTO_ORDER`, 12 motor).
+2. `ThreadPoolExecutor` ile her motor için `_run_engine(name, query, pages, limit, respect_cooldown=True)` paralel çalıştırılır. `_run_engine` saftır: kendi sonuç listesini, olaylarını ve engel/hata durumunu döndürür; paylaşılan `ChainResult`'u değiştirmez.
+3. Sonuçlar zincir sırasına göre toplanır: olaylar yayılır, her motorun sonuçları `_merge_into` ile kanonik URL anahtarında birleştirilir (`merge_from` → `seen_in`, daha uzun özet, eksik başlık/arşiv tamamlama). `limit` toplam tekil sonucu sınırlar.
+4. Yalnızca yeni tekil sonuç ekleyen motorlar `engines_used` listesine girer; `multi` olayı katkıları raporlar. Engel yiyen motorlar `blocked_engines` + cooldown'a yazılır; diğer motorların sonuçları etkilenmez.
+
+`_run_engine` aynı zamanda tek-motor zincir adımıdır: engel/hata → sonuç yok → sıradaki motor; sonuç → dur. Alaka filtresi her iki modda da motor başına uygulanır.
+
+## 10. Recon / alt alan adı akışı
+
+```
+run_recon(domain)
+  ├─ enumerate_subdomains(domain)
+  │    ├─ pasif kaynaklar (ThreadPool, timeout 12 sn)  -> records[host] = {sources, ips, cnames}
+  │    ├─ DohResolver.records(domain)                 -> apex A/AAAA/CNAME/MX/NS/TXT
+  │    ├─ [--brute] detect_wildcard -> brute_force_subdomains (DoH, paralel)
+  │    └─ DoH resolve_host(host) (ilk max_dns_hosts host) -> guncel IP/CNAME
+  ├─ takeover_hint(cnames)                            -> takeover_candidate / service
+  ├─ [live] her host icin _probe (https -> http)      -> status/baslik/server/tech
+  ├─ [shodan] benzersiz IP'ler icin InternetDB        -> ports/tags/vulns/cpes
+  └─ render_recon / JSON
+```
+
+`DohResolver` yanıtları `(name, type)` anahtarıyla önbelleğe alır; endpoint sırası Google → Cloudflare'dir. `brute_force_subdomains` wildcard probe'unun IP/CNAME kümeleriyle birebir örtüşen adayları sahte (wildcard) sayıp eler. `enumerate_subdomains` kaynak hatalarını `sources[name] = {count, status, note}` olarak raporlar; hiçbir kaynak hatası tüm recon'u düşürmez.
+
+`run_recon` çıktısındaki `subdomains` listesi (apex hariç) `scan --target-file` tarafından doğrudan okunabilir; `www.` ile başlayan hostlar hedef dosyasından geldiğinde korunur ve `apply_scope` `site:www.example.com` üretir.
+
+## 11. Dork oluşturucu ve sorgu varyantları
+
+- `build_query(...)` parçaları sırayla birleştirir: site → before/after → inurl/intitle/intext → filetype grubu → OR grubu → terimler → tırnaklı ifadeler → dışlamalar → ham ekler. Değerlerde boşluk/`|`/parantez varsa tırnaklanır.
+- `operator_variants(query)` tırnak dışındaki bölümlerde `ext:` ↔ `filetype:`, `|` ↔ `OR`, `site:www.` → `site:` dönüşümlerini ve bunların birleşimini üretir; her aday `validate_query` ile denetlenir.
+- `apply_exclusions` tüm sorgulara `-site:domain` ekler; `apply_scope` negatif `-site:` ifadesini olumlu kapsam saymaz.
+
+## 12. Çoklu hedef ve dışlamalar
+
+`cli._load_scan_targets` girdileri şu kaynaklardan toplar: çoklu `-t/--target`, `--target-file` (düz metin, JSON dizi, DorkHit recon JSON'u). Satır bazlı/JSON hedeflerinde `www.` korunur; `-t` URL girdilerinde `www.` atılır. Her hedef için `Scanner.scan_target` ayrı bir tarama kaydı oluşturur; çoklu hedefte JSON çıktısı `{"scans": [...]}` biçimindedir, sessiz modda URL'ler tekilleştirilerek yazılır.
+
+## 13. Bilinen sınırlar
 
 - Google'ın JS duvarı ve captcha'sı otomatik olarak yalnızca CSE API veya Playwright (manuel köprüyle) ile aşılabilir; HTTP katmanı çoğu bulut IP'sinde `js_required` döner — bu bir hata değil, zincirin beklenen davranışıdır.
 - Halka açık SearXNG örnekleri sık sık anti-bot duvarı arkasındadır; kendi örneğiniz en iyi sonucu verir.

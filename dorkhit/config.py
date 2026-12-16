@@ -38,6 +38,11 @@ DEFAULTS: dict[str, Any] = {
         "headers": {},
         "engine_cooldown": 180,
         "deep_cooldown": 300,
+        "multi_workers": 6,
+        "multi_engines": [
+            "google", "duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo",
+            "startpage", "ecosia", "yandex", "qwant", "wiby",
+        ],
     },
     "keys": {
         "google_api_key": "",

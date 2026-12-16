@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dorkhit"
-version = "1.0.0"
+version = "1.1.0"
 description = "DorkHit - Cok katmanli, coklu motorlu ve arsiv destekli gelismis OSINT / dorking araci"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,7 +36,7 @@ dorkhit = "dorkhit.cli:main"
 include = ["dorkhit*"]
 
 [tool.setuptools.package-data]
-dorkhit = ["dorks/*.json", "dorks/*.csv", "py.typed"]
+dorkhit = ["py.typed", "data/*.txt", "dorks/*.json", "dorks/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

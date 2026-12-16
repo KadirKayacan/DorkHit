@@ -2,9 +2,9 @@
 
 **Google sınırlarına takılmayan, çok katmanlı dorking ve OSINT motoru.**
 
-DorkHit; Google dorking'i tek başına bir kazıma işlemine indirgemeyen, Python ile yazılmış gelişmiş bir OSINT aracıdır. Google'ın bot engellerine, JS zorunlu ara sayfalarına ve `/goto` yönlendirme değişikliklerine takıldığında otomatik olarak başka arama motorlarına, resmî Programmable Search API'sine, gerçek tarayıcı köprüsüne ve **arşiv / tarama indeksi kaynaklarına** (Wayback Machine, Common Crawl, URLScan.io) düşer. Böylece yalnızca Google'da görünen sonuçları değil; Google'dan kaldırılmış, derinlerde kalmış veya bot engeline takılan sonuçları da getirmeyi hedefler.
+DorkHit; Google dorking'i tek başına bir kazıma işlemine indirgemeyen, Python ile yazılmış gelişmiş bir OSINT aracıdır. Google'ın bot engellerine, JS zorunlu ara sayfalarına ve `/goto` yönlendirme değişikliklerine takıldığında otomatik olarak başka arama motorlarına, resmî Programmable Search API'sine, gerçek tarayıcı köprüsüne ve **arşiv / tarama indeksi kaynaklarına** (Wayback Machine, Common Crawl, URLScan.io) düşer. **12 arama motorunu** tek tek (geri çekilme zinciri) veya `-e multi` ile **aynı anda sorgulayıp sonuçları birleştirebilir**; alt alan adı keşfini pasif kaynaklar + DoH DNS + brute-force + takeover ipuçlarıyla yapar. Böylece yalnızca Google'da görünen sonuçları değil; Google'dan kaldırılmış, derinlerde kalmış veya bot engeline takılan sonuçları da getirmeyi hedefler.
 
-> Sürüm: `1.0.0` • Araştırma ve canlı doğrulama tarihi: **16 Aralık 2026** • Lisans: MIT
+> Sürüm: `1.1.0` • Araştırma ve canlı doğrulama tarihi: **16 Aralık 2026** • Lisans: MIT
 
 ---
 
@@ -32,15 +32,19 @@ DorkHit; Google dorking'i tek başına bir kazıma işlemine indirgemeyen, Pytho
 | Yetenek | Açıklama |
 |---|---|
 | **Çok katmanlı Google erişimi** | Resmî Google Programmable Search API (CSE) → Playwright ile gerçek tarayıcı → doğrudan HTTP (`gbv=1`, AdsBot UA, `curl_cffi` TLS taklidi). Biri engellenirse sıradaki denenir. |
-| **Otomatik motor geri çekilmesi** | Google → DuckDuckGo → Bing → SearXNG → Brave → Mojeek → Yahoo zinciri. Engel, captcha, rate-limit, ağ hatası ve **zehirlenmiş/alakasız sonuç** durumunda sonraki motora geçer. |
+| **12 arama motoru** | Google, DuckDuckGo, Bing, SearXNG, Brave, Mojeek, Yahoo, Startpage, Ecosia, Yandex, Qwant, Wiby. |
+| **Otomatik motor geri çekilmesi** | Google → DuckDuckGo → Bing → SearXNG → Brave → Mojeek → Yahoo → Startpage → Ecosia → Yandex → Qwant → Wiby zinciri. Engel, captcha, rate-limit, ağ hatası ve **zehirlenmiş/alakasız sonuç** durumunda sonraki motora geçer. |
+| **`multi` fan-out modu** | `-e multi` (veya `-e all`): seçilen tüm motorları **paralel** sorgular, sonuçları kanonik URL'de birleştirir (`seen_in` ile hangi motorların bulduğu kaydedilir). `--multi-engines` ile motor alt kümesi seçilebilir. |
 | **Circuit breaker (cooldown)** | Engel yiyen motor kısa süre devre dışı bırakılır; aynı taramada tekrar tekrar boşa istek atılmaz. |
 | **Alaka filtresi** | `site:`, `filetype:/ext:` ve anahtar kelime kısıtlarına uymayan sonuçlar elenir. Veri merkezi IP'lerinde sorguyu yok sayıp alakasız sonuç döndüren motorlar tespit edilip atlanır. |
 | **Arşiv ve derin kaynaklar (`--deep`)** | Wayback Machine CDX, Common Crawl Index, URLScan.io; isteğe bağlı kod kaynakları (grep.app, GitHub Code Search). Google'ın artık göstermediği eski URL'leri ve gerçek tarayıcı kayıtlarını bulur. |
-| **271 yerleşik dork + 7.944 GHDB** | 15 kategoride özenle hazırlanmış 271 dork; `dorks update` ile exploit-db GHDB (7.944+ dork) indirilir ve aranabilir. |
-| **Profiller** | `quick`, `bugbounty`, `osint`, `admin`, `exposed`, `creds`, `full`, `ghdb`. Hedef taraması tek komutla kategorilere ayrılmış dork setini çalıştırır. |
-| **Akıllı sorgu geliştirme** | `generate` ile anahtar kelime/uzantı/hedeften dork üretimi; `--smart` ile sonuç yetersizse sorguyu kademeli gevşetme (tarih → filetype → site → tırnaklar). |
+| **377 yerleşik dork + 7.944 GHDB** | 23 kategoride özenle hazırlanmış 377 dork (modern JS sızıntıları, JWT/OAuth, Kubernetes/CI-CD, bulut, mobil/API, Türkçe OSINT, tedarik zinciri, dosya meta sızıntıları dâhil); `dorks update` ile exploit-db GHDB (7.944+ dork) indirilir ve aranabilir. |
+| **Profiller** | `quick` (23), `bugbounty` (264), `osint` (138), `exposed` (288), `admin` (69), `creds` (69), `devops` (33), `full` (377), `ghdb`. Hedef taraması tek komutla kategorilere ayrılmış dork setini çalıştırır. |
+| **Dork oluşturucu (`build`)** | Operatörlerden (`--site`, `--inurl`, `--intitle`, `--intext`, `--filetype`, `--or-term`, `--exclude`, `--before/--after`) gecerli dork üretir; `--variants` ile `ext↔filetype`, `| ↔ OR` gibi eşdeğer yazım varyantları çıkarır. |
+| **Akıllı sorgu geliştirme** | `generate` ile anahtar kelime/uzantı/hedeften dork üretimi; `--smart` ile sonuç yetersizse sorguyu kademeli gevşetme (tarih → filetype → site → tırnaklar). `--exclude-domain` tüm sorgulara `-site:` ekler. |
+| **Çoklu hedef** | `scan` birden fazla `-t` veya `--target-file` kabul eder; DorkHit recon JSON'unu doğrudan okuyup bulunan alt alan adlarını taranacak hedeflere çevirir. |
 | **SiteDorks tarzı `sitescan`** | 13 kategoride 150+ site (isteğe bağlı 636 siteye kadar SiteDorks listesi) üzerinde tek dork'u partiler halinde `site:a OR site:b` sorgularına böler. |
-| **Recon** | Pasif alt alan adları (certspotter + crt.sh yedeği), canlı HTTP taraması (durum/başlık/sunucu/IP) ve ücretsiz Shodan InternetDB zenginleştirmesi. |
+| **Gelişmiş Recon** | 6 pasif alt alan adı kaynağı (certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback), DoH (Google + Cloudflare) ile A/AAAA/CNAME/MX/NS/TXT, wildcard tespitli kelime listesi brute-force (433 aday), CNAME takeover ipuçları, canlı HTTP + teknoloji parmak izi ve Shodan InternetDB. |
 | **Doğrulama** | `--verify` ile her sonucun HTTP durumu, sayfa başlığı, içerik tipi, sunucu bilgisi ve isteğe bağlı Wayback anlık görüntüsü alınır. |
 | **Kalıcı çalışma alanı** | SQLite: tarama, sorgu, sonuç, olay kaydı; URL bazlı tekilleştirme ve motor birleştirme; `--resume` ile kaldığı yerden devam. |
 | **Raporlama** | HTML (filtrelenebilir, karanlık temalı, kendi kendine yeten), JSON, JSONL, CSV, Markdown, TXT. Her tarama otomatik olarak `~/.dorkhit/reports/scan-N/` altına yazılır. |
@@ -73,6 +77,8 @@ Aşağıdaki analiz, ilgili projelerin kaynak kodları/README'leri incelenerek v
 - **URLScan.io**: `domain:` alanı sayfanın yüklediği tüm kaynakları eşleştirdiği için alakasız sonuç üretir; **`page.domain:`** kullanmak ve sonuçları hedef alan adına göre süzmek gerekir. DorkHit bunu yapar.
 - **Common Crawl**: Wildcard + uzak regex filtresi sık sık `504` üretebilir; DorkHit filtresiz geniş sayfa çekip yerelde süzer ve koleksiyonlar arasında geri çekilir.
 - **SearXNG**: `searx.space` üzerinden keşfedilen halka açık örneklerin çoğu Cloudflare/anti-bot duvarı arkasında olabilir. DorkHit örnekleri skorlar, engellenenleri cezalandırır ve kendi barındırdığınız örneği `config` ile önceliklendirmenize izin verir.
+- **Yeni motorlar (canlı test)**: Startpage 2026'da **Anubis proof-of-work** duvarı döndürdü (JS gerektiren PoW; DorkHit `challenge` olarak algılar); Ecosia "Ecosia Firewall" (403); Yandex ve Baidu captcha yönlendirmesi; Qwant 403/error_code=50; Yep Cloudflare 403. **Wiby** ise 200 ile gerçek sonuçlar döndürdü ve `multi` modunda sonuç katkısı sağladı. Bu motorlar özellikle residential IP'lerde veya kendi proxy'lerinizle ek çeşitlilik sunar; engellenirlerse cooldown'a alınır.
+- **Recon kaynakları (canlı test)**: certspotter, hackertarget, rapiddns, urlscan.io ve Wayback (host listesi) çalıştı; crt.sh zaman zaman 502/bağlantı hatası verdi (yedek olarak kalır). Google ve Cloudflare DoH JSON uç noktaları A/AAAA/MX/NS/TXT sorgularında çalıştı. URLScan `page.domain:*.example.com` wildcard sorgusu 403 verdiği için standart `page.domain:` / `domain:` sorguları kullanılır.
 
 ---
 
@@ -118,8 +124,17 @@ pip install PySocks                                     # socks5:// proxy desteg
 # Hedef taramasi (bug bounty profili, otomatik HTML/JSON/CSV/MD raporlariyla)
 ./bin/dorkhit scan -t example.com --profile bugbounty --deep --verify
 
-# Hizli tarama (18 yuksek getirili dork) + derin kaynaklar
+# Hizli tarama (23 yuksek getirili dork) + derin kaynaklar
 ./bin/dorkhit scan -t example.com --profile quick --deep
+
+# Tum motorlari ayni anda sorgula ve sonuclari birlestir (multi fan-out)
+./bin/dorkhit search -q 'intitle:"index of" "parent directory"' -e multi
+./bin/dorkhit search -q 'site:example.com ext:env' -e multi --multi-engines duckduckgo,brave,mojeek,searx
+
+# Coklu hedef: birden fazla alan adi veya recon JSON'undaki alt alan adlari
+./bin/dorkhit scan -t example.com -t example.org --profile quick
+./bin/dorkhit recon -d example.com -o recon.json
+./bin/dorkhit scan --target-file recon.json --profile quick --limit-queries 20
 
 # Calistirmadan once uretilen sorgulari gor
 ./bin/dorkhit scan -t example.com --profile quick --dry-run
@@ -128,8 +143,13 @@ pip install PySocks                                     # socks5:// proxy desteg
 ./bin/dorkhit dorks update
 ./bin/dorkhit dorks list --source ghdb --search "phpmyadmin" --limit 10
 
-# Alt alan adi + canli host + Shodan InternetDB kesfi
-./bin/dorkhit recon -d example.com
+# Alt alan adi + DNS + canli host + teknoloji + Shodan InternetDB kesfi
+./bin/dorkhit recon -d example.com --brute
+./bin/dorkhit subdomains -d example.com --brute --wordlist kelimeler.txt
+
+# Operatorlerden ozel dork olustur ve yazim varyantlari uret
+./bin/dorkhit build -t example.com --inurl admin --filetype env,ini --variants 3
+./bin/dorkhit build --list-operators
 
 # Bir dork'u onlarca sitede otomatik parcalayarak ara (SiteDorks tarzi)
 ./bin/dorkhit sitescan -q '"password" filetype:pdf' --sites cloud,dev,paste --dry-run
@@ -164,11 +184,13 @@ printf 'site:example.com ext:log\nsite:example.com ext:bak\n' | ./bin/dorkhit se
 | Komut | Ne yapar? | Tipik kullanım |
 |---|---|---|
 | `search` | Tek veya çoklu dork sorgusunu motor zinciriyle arar; `--deep`, `--verify`, `--smart` destekler. | `dorkhit search -q 'intitle:"index of" "backup"' --deep` |
-| `scan` | Hedef alan adı için katalog/profil tabanlı toplu tarama. `--dry-run`, `--resume`, `--source`, `--category`, `--tag`, `--severity`, `--dork-file`, `-q/--extra-query` destekler. | `dorkhit scan -t example.com --profile bugbounty --deep --verify` |
+| `scan` | Hedef alan adı/lar için katalog/profil tabanlı toplu tarama. Çoklu `-t`, `--target-file` (recon JSON dâhil), `--exclude-domain`, `--dry-run`, `--resume`, `--source`, `--category`, `--tag`, `--severity`, `--dork-file`, `-q/--extra-query` destekler. | `dorkhit scan -t example.com --profile bugbounty --deep --verify` |
 | `sitescan` | SiteDorks tarzı: dork'u `--sites` kategorileri veya `--site-file` siteleriyle partiler halinde çalıştırır. | `dorkhit sitescan -q 'filetype:sql "password"' --sites paste,cloud` |
+| `build` (`query`, `builder`) | Operatörlerden dork kurar; `--variants` ile eşdeğer yazım varyantları üretir; `--list-operators` referansı verir. | `dorkhit build -t example.com --inurl admin --filetype env,ini --variants 3` |
 | `dorks` | `list`, `stats`, `show <ID>`, `update [--sites]`, `export` alt komutları. | `dorkhit dorks show DH-061` |
 | `generate` | Anahtar kelime, uzantı ve hedeften otomatik dork seti üretir. | `dorkhit generate -t example.com -k password --ext pdf,env` |
-| `recon` | Pasif alt alan adları + canlı hostlar + Shodan InternetDB; JSON kaydeder. | `dorkhit recon -d example.com --no-shodan` |
+| `recon` | Çoklu kaynak alt alan adları, DoH DNS kayıtları, isteğe bağlı brute-force, canlı HTTP + teknoloji, takeover ipuçları ve Shodan InternetDB; çoklu domain (`-d`, `-f`) destekler. | `dorkhit recon -d example.com --brute` |
+| `subdomains` | Recon'un yalnızca alt alan adı + DNS modu (HTTP/Shodan yok). | `dorkhit subdomains -d example.com --brute --json` |
 | `report` | Kayıtlı taramayı HTML/JSON/JSONL/CSV/MD/TXT olarak dışa aktarır. | `dorkhit report 3 -f html -o rapor.html` |
 | `results` | Kayıtlı taramanın sonuçlarını motor/domain/durum/kaynak türüne göre filtreler. | `dorkhit results last --engine wayback --status live` |
 | `scans` | Geçmiş taramaları listeler. | `dorkhit scans --limit 10` |
@@ -189,6 +211,8 @@ printf 'site:example.com ext:log\nsite:example.com ext:bak\n' | ./bin/dorkhit se
 | `--deep` / `--deep-sources` / `--deep-limit` | Arşiv/tarama indeksi/kod kaynaklarını devreye alır (`wayback,commoncrawl,urlscan,grepapp,github`). |
 | `--smart` / `--min-results` / `--max-relaxed` | Sonuç azsa sorguyu kademeli gevşetip yeniden dener. |
 | `--verify` / `--verify-wayback` | Sonuçları HTTP ile doğrular; isteğe bağlı Wayback anlık görüntüsü ekler. |
+| `--multi-engines` | `-e multi` modunda sorgulanacak motorların virgülle ayrılmış listesi. |
+| `--exclude-domain` | Tüm sorgulara `-site:ALANADI` ekler (birden fazla verilebilir). |
 | `--no-fallback` | Yalnızca seçilen motoru dener. |
 | `--proxy`, `-H/--header`, `--timeout`, `--delay`, `--insecure` | Ağ ve oturum ayarları. |
 | `--captcha-bridge` | Captcha/JS duvarında tarayıcıyı açıp kullanıcı onayıyla devam eder. |
@@ -220,14 +244,36 @@ Google'ın 2026'daki JS zorunlu ara sayfası nedeniyle HTTP katmanı çoğu veri
 | **Brave** | HTML (`div[data-type="web"]`). | Bağımsız indeks; düşük hacimde etkili. |
 | **Mojeek** | HTML. | Bağımsız indeks. |
 | **Yahoo** | HTML (`div.algo`, `RU=` yönlendirme çözme). | Bing altyapılı ek çeşitlilik. |
+| **Startpage** | HTML (`div.w-gl__result`); Anubis proof-of-work duvarı `challenge` olarak algılanır. | Google sonuçlarının gizlilik odaklı ön yüzü (bazı IP'lerde PoW duvarı). |
+| **Ecosia** | HTML (`article.result`); firewall/captcha tespiti. | Bing altyapılı, karbon-nötr arama. |
+| **Yandex** | HTML (`li.serp-item`, `OrganicTitle-Link`); captcha yönlendirmesi tespiti. | Bağımsız indeks, farklı bölgesel kapsama. |
+| **Qwant** | JSON API (`api.qwant.com/v3/search/web`); 403/error_code=50 anti-bot tespiti. | Avrupa merkezli bağımsız indeks. |
+| **Wiby** | HTML (`blockquote a.tlink`). | Kişisel/küçük web sitelerine odaklı bağımsız dizin; Google'ın derinlerine gömülen siteler için ek çeşitlilik. |
 
-Zincir `--engine auto` ile şöyle kurulur: Google anahtarı/Playwright varsa Google başta; yoksa hızlı ve erişilebilir motorlar (DuckDuckGo → Bing → SearXNG → Brave → Mojeek → Yahoo) önce, Google sonda denenir. Herhangi bir motor:
+Zincir `--engine auto` ile şöyle kurulur: Google anahtarı/Playwright varsa Google başta; yoksa hızlı ve erişilebilir motorlar (DuckDuckGo → Bing → SearXNG → Brave → Mojeek → Yahoo → Startpage → Ecosia → Yandex → Qwant → Wiby) önce, Google sonda denenir. Herhangi bir motor:
 
 - **engellendiyse** (captcha, 429, challenge, JS duvarı, anomaly wall),
 - **hata verdiyse** veya **sonuç döndürmediyse**,
 - ya da **yalnızca alakasız sonuç döndürdüyse** (alaka filtresi),
 
 sıradaki motora geçilir. Sonuç geldiyse durulur; aynı URL'yi bulan diğer motorlar `seen_in` alanında birleştirilir.
+
+### 2b. `multi` modu: sonuçları birleştirme
+
+`-e multi` (eş anlamlıları: `all`, `fanout`, `hepsi`, `combine`) geri çekilme zinciri yerine **tüm motorları paralel** çalıştırır (`general.multi_workers`, varsayılan 6):
+
+```bash
+# Tum motorlar (config'deki multi_engines listesi)
+./bin/dorkhit search -q 'site:example.com ext:env' -e multi --deep --verify
+
+# Sadece secilen motorlar
+./bin/dorkhit scan -t example.com --profile quick -e multi --multi-engines duckduckgo,brave,mojeek,searx,wiby
+```
+
+- Her motor kendi sayfa döngüsünü, alaka filtresini ve cooldown'ını uygular.
+- Sonuçlar kanonik URL'ye göre birleştirilir; aynı URL'yi bulan motorlar `seen_in` alanında toplanır, daha uzun özet ve eksik başlık/arşiv bilgisi tamamlanır.
+- Bir motor engellense bile diğerlerinin sonuçları korunur; `multi` özet olayı hangi motorun kaç yeni tekil sonuç kattığını raporlar (`birlestirilen sonuclar -> ...`).
+- `--limit` toplam tekil sonuç sayısını sınırlar.
 
 ### 3. Alaka filtresi (`relevance.py`)
 
@@ -245,9 +291,9 @@ Arama motorları erişilemeyen veya kaldırılmış içerik için bile yedek yol
 
 ## Dork kataloğu, profiller ve GHDB
 
-### Yerleşik katalog (271 dork, 15 kategori)
+### Yerleşik katalog (377 dork, 23 kategori)
 
-`Dizin Listeleme`, `Yedek & Eski Dosyalar`, `Yapilandirma & Sirlar`, `Kimlik Bilgileri`, `Veritabani & Loglar`, `Dokumanlar`, `Giris & Yonetim Panelleri`, `Web Sunucu & Hata Mesajlari`, `Cihazlar & IoT`, `Bulut & Depolama`, `DevOps & Altyapi`, `Kaynak Kod & Sizinti`, `OSINT & Sosyal`, `Web Zafiyet & Bug Bounty`, `Ag & Altyapi Bilgisi`.
+`Dizin Listeleme`, `Yedek & Eski Dosyalar`, `Yapilandirma & Sirlar`, `Kimlik Bilgileri`, `Veritabani & Loglar`, `Dokumanlar`, `Giris & Yonetim Panelleri`, `Web Sunucu & Hata Mesajlari`, `Cihazlar & IoT`, `Bulut & Depolama`, `DevOps & Altyapi`, `Kaynak Kod & Sizinti`, `OSINT & Sosyal`, `Web Zafiyet & Bug Bounty`, `Ag & Altyapi Bilgisi`, `Modern Web & JS Sizintilari`, `Kimlik & Token (JWT/OAuth)`, `Kubernetes, Docker & CI/CD`, `Bulut & SaaS (AWS/Azure/GCP)`, `Mobil & API Yuzeyi`, `Turkce OSINT & Kamu`, `Tedarik Zinciri & Sizinti`, `Dosya & Meta Sizintilari`.
 
 Her dork'un `mode` alanı hedefe nasıl uyarlanacağını belirtir:
 
@@ -259,13 +305,14 @@ Her dork'un `mode` alanı hedefe nasıl uyarlanacağını belirtir:
 
 | Profil | Dork sayısı | Kullanım amacı |
 |---|---:|---|
-| `quick` | 18 | Yüksek getirili hızlı kontrol; `--deep` ile birlikte ideal. |
-| `bugbounty` | 196 | Web zafiyetleri + yapılandırma + yedek + yönetim panelleri. |
-| `osint` | 72 | Sosyal medya, dokümanlar, kaynak kod, bulut, hedef izleri. |
-| `exposed` | 182 | Açıkta kalan dosyalar, dizinler, sırlar, yedekler. |
-| `admin` | 54 | Giriş panelleri, DevOps/IoT arayüzleri. |
-| `creds` | 43 | Kimlik bilgileri, anahtarlar, tokenlar, parola dosyaları. |
-| `full` | 271 | Tüm yerleşik katalog. |
+| `quick` | 23 | Yüksek getirili hızlı kontrol; `--deep` ile birlikte ideal. |
+| `bugbounty` | 264 | Web zafiyetleri + yapılandırma + yedek + yönetim panelleri + modern web. |
+| `osint` | 138 | Sosyal medya, dokümanlar, kaynak kod, bulut, Türkçe OSINT, hedef izleri. |
+| `exposed` | 288 | Açıkta kalan dosyalar, dizinler, sırlar, yedekler, bulut. |
+| `admin` | 69 | Giriş panelleri, DevOps/K8s/IoT arayüzleri. |
+| `creds` | 69 | Kimlik bilgileri, anahtarlar, tokenlar, JWT/OAuth, parola dosyaları. |
+| `devops` | 33 | CI/CD, konteyner, Kubernetes, izleme ve altyapı panelleri. |
+| `full` | 377 | Tüm yerleşik katalog. |
 | `ghdb` | 7.944+ | `dorks update` sonrası GHDB dork'ları (global kütüphane). |
 
 ### GHDB ve özel dosyalar
@@ -299,6 +346,70 @@ veya JSON/JSONL:
 `query.py` Google operatörlerini (`site`, `inurl`, `intitle`, `intext`, `filetype/ext`, `before/after`, `|`, tırnaklar, parantezler, negasyon) tokenize eder; dengesiz tırnak/parantez, boş operatör değeri, bilinmeyen operatör, küçük `or`, kaldırılmış `cache:`/`link:` gibi durumları raporlar. `--smart` modunda yetersiz sonuçta sorgu şu sırayla gevşetilir: tarih filtrelerini at ve yumuşak operatörleri düz kelimeye çevir → `filetype/ext` kısıtını at → `site:` kısıtını at → tırnakları kaldır → yalnızca anahtar kelimeler. Bulunan sonuçlar `relaxed_from` ve `variant` meta alanlarıyla işaretlenir.
 
 ---
+
+### Dork oluşturucu (`build`)
+
+Elle dork yazmak yerine operatörlerden güvenli biçimde sorgu kuran komut:
+
+```bash
+./bin/dorkhit build -t example.com --inurl admin --filetype env,ini --variants 3
+./bin/dorkhit build --or-term leak --or-term breach --exclude github.com --format txt
+./bin/dorkhit build --list-operators
+```
+
+- Değerlerdeki boşluk/özel karakterler otomatik tırnaklanır (`--intitle "index of"` → `intitle:"index of"`).
+- Çoklu `--filetype` `(filetype:env | filetype:ini)` biçiminde gruplanır; `--exclude` alan adlarını `-site:` yapar.
+- `--variants [N]` aynı anlamı taşıyan yazım varyantları üretir: `ext:` ↔ `filetype:`, `|` ↔ `OR`, `site:www.` → `site:` ve bunların birleşimi. Tırnak içindeki ifadelere dokunulmaz.
+- `--json`, `--format txt`, `-o dosya` ile boru hattına veya dosyaya aktarılabilir.
+
+### Ek tarama kolaylıkları
+
+```bash
+# Birden fazla hedef tek komutla
+./bin/dorkhit scan -t example.com -t example.org --profile quick --workers 4
+
+# Recon JSON'undaki alt alan adlarini hedef listesi olarak kullan
+./bin/dorkhit recon -d example.com -o recon.json
+./bin/dorkhit scan --target-file recon.json --profile quick --limit-queries 30
+
+# Belirli alan adlarini tum sorgulardan disla
+./bin/dorkhit scan -t example.com --profile bugbounty --exclude-domain github.com --exclude-domain wikipedia.org
+
+# Arama sonuclarini arsiv kaynaklari ve HTTP dogrulamasi ile birlestir
+./bin/dorkhit search -q 'site:example.com ext:log' -e multi --multi-engines duckduckgo,brave,mojeek --deep --verify
+```
+
+`--target-file` satır bazlı metin, JSON dizi veya DorkHit recon JSON'u (`domain`, `subdomains`, `subdomain_details`) kabul eder. `www.` ile başlayan alt alan adları hedef dosyasından geldiğinde korunur (`site:www.example.com`).
+
+## Recon ve alt alan adı keşfi
+
+`recon` (ve yalnızca DNS/alt alan adı modu için `subdomains`) 16 Aralık 2026 canlı testleriyle doğrulanmış çok katmanlı bir keşif hattı kullanır:
+
+| Katman | Kaynak / yöntem | Ne sağlar? |
+|---|---|---|
+| **Pasif CT** | certspotter (birincil), crt.sh (yedek) | Sertifika şeffaflık kayıtlarından alt alan adları. |
+| **Pasif DNS/passif** | hackertarget hostsearch | Host + IP çiftleri. |
+| **Pasif DNS geçmişi** | rapiddns HTML tablosu | Host, IP ve CNAME kayıtları (geçmiş dâhil). |
+| **Tarama indeksi** | urlscan.io (`page.domain` / `domain`) | Gerçek tarayıcı taramalarında görülen host + IP. |
+| **Arşiv** | Wayback CDX (`*.domain`) | Arşivlenmiş eski hostlar. |
+| **Aktif DNS (DoH)** | Google DNS + Cloudflare DNS-over-HTTPS (JSON) | Apex A/AAAA/CNAME/MX/NS/TXT; her host için güncel A/AAAA/CNAME. |
+| **Brute-force (`--brute`)** | 433 kelimelik yerleşik liste veya `--wordlist` | Wildcard DNS tespiti yapıp sahte sonuçları eleyerek aktif alt alan adı keşfi (paralel DoH). |
+| **Takeover ipuçları** | CNAME hedef parmak izleri | github.io, herokuapp.com, s3.amazonaws.com, cloudfront.net, azurewebsites.net, netlify.app, vercel.app vb. 60+ servise bakan CNAME'leri `takeover_candidate` olarak işaretler (manuel doğrulama gerekir). |
+| **Canlı HTTP** | HTTPS → HTTP denemesi | Durum kodu, sayfa başlığı, sunucu, içerik tipi, yönlendirme. |
+| **Teknoloji parmak izi** | Başlıklar + gövdе + çerezler | Cloudflare, Nginx, Apache, IIS, PHP, Laravel, WordPress, Next.js, React, Angular, Vue, Django, Vercel, Netlify, GitHub Pages, Shopify, Grafana, Jenkins vb. |
+| **IP zenginleştirme** | Shodan InternetDB (ücretsiz, anahtarsız) | Açık portlar, etiketler, CPE'ler, bilinen zafiyetler. |
+
+```bash
+./bin/dorkhit recon -d example.com                  # tam recon (pasif + DoH + HTTP + InternetDB)
+./bin/dorkhit recon -d example.com --brute          # + 433 kelimelik brute-force
+./bin/dorkhit recon -d example.com --no-live        # yalnizca alt alan adi + DNS
+./bin/dorkhit recon -d example.com --no-doh         # DoH cozumlemesini atla
+./bin/dorkhit recon -d example.com --sources certspotter,rapiddns,urlscan
+./bin/dorkhit recon -f domains.txt -o ./recon-out/  # coklu hedef; her hedef icin JSON
+./bin/dorkhit subdomains -d example.com --brute --json   # boru hatti / JSON
+```
+
+JSON çıktısında geriye uyumlu alanların yanında `subdomain_details` (her host için `sources`, `ips`, `cnames`, `takeover_candidate`, `takeover_service`), `dns`, `wildcard`, `bruteforce`, `sources` (kaynak başına durum/not), `hosts` (teknoloji listesiyle) ve `shodan` bulunur. `--brute` çıktısındaki `subdomains` listesi doğrudan `scan --target-file` için kullanılabilir.
 
 ## Derin kaynaklar (Deep mode)
 
@@ -351,6 +462,8 @@ searx_max_instances = 8
 auto_report = true
 engine_cooldown = 180      # engellenen motorun dinlenme suresi (saniye)
 deep_cooldown = 300        # hata veren derin kaynagin dinlenme suresi (saniye)
+multi_workers = 6          # multi fan-out modunda paralel motor sayisi
+multi_engines = ["google", "duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo", "startpage", "ecosia", "yandex", "qwant", "wiby"]
 
 [keys]
 google_api_key = ""
@@ -432,24 +545,28 @@ dorkhit/
 ├── cli.py            # argparse komutlari, cikti yonlendirme
 ├── tui.py            # etkilesimli menu
 ├── config.py         # config.toml + ortam degiskenleri + yollar
-├── query.py          # operatör tokenizer/dogrulama/sablon/genisletme/gevsetme/uretici
+├── query.py          # tokenizer/dogrulama/sablon/kapsam/genisletme/gevsetme/uretici + build_query + operator_variants
 ├── relevance.py      # site/filetype/anahtar kelime alaka filtresi
-├── scanner.py        # paralel yurutme, --deep, --smart, --verify, resume, rapor tetikleme
+├── scanner.py        # paralel yurutme, --deep, --smart, --verify, resume, dislamalar, rapor tetikleme
 ├── storage.py        # SQLite: scans/queries/results/events
 ├── report.py         # HTML/JSON/JSONL/CSV/MD/TXT + konsol tablolari
-├── enrich.py         # HTTP dogrulama + Wayback availability
-├── recon.py          # alt alan adi + canli host + Shodan InternetDB
+├── enrich.py         # HTTP dogrulama + teknoloji parmak izi + Wayback availability
+├── subdomains.py     # pasif kaynaklar, DoH cozumleyici, brute-force, takeover ipuclari
+├── recon.py          # alt alan adi + DNS + canli host + teknoloji + Shodan InternetDB
 ├── web.py            # canli pano (ThreadingHTTPServer)
 ├── htmlutil.py       # bagimliliksiz toleransli DOM cozucu
 ├── models.py         # SearchResult, EngineResponse, Dork, QueryItem...
 ├── utils.py          # URL cozumleme/normalizasyon, proxy havuzu, rate limiter
+├── data/
+│   └── subdomains.txt # 433 kelimelik alt alan adi brute-force listesi
 ├── engines/
-│   ├── __init__.py   # EngineManager: zincir, cooldown, deep_search, saglik
+│   ├── __init__.py   # EngineManager: zincir, multi fan-out, cooldown, deep_search, saglik
 │   ├── base.py, http.py
 │   ├── google.py, duckduckgo.py, bing.py, searx.py, brave.py, mojeek.py, yahoo.py
+│   ├── startpage.py, ecosia.py, yandex.py, qwant.py, wiby.py
 │   └── indexes.py    # Wayback, Common Crawl, URLScan, grep.app, GitHub, certspotter, InternetDB
 └── dorks/
-    ├── builtin.py    # 271 dork, 15 kategori
+    ├── builtin.py    # 377 dork, 23 kategori
     ├── catalog.py    # katalog + GHDB + ozel dosyalar
     └── sites.py      # site koleksiyonlari, SiteDorks CSV
 ```
@@ -465,7 +582,7 @@ cd /opt/DorkHit
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```
 
-77 test; HTML/URL ayrıştırıcıları, tüm motor parser'ları (gerçek DDG fixture'ı dâhil), sorgu doğrulama/gevşetme, alaka filtresi, motor zinciri + cooldown + zehirli sonuç geri çekilmesi, SQLite tekilleştirme/resume, rapor üretimi (XSS kaçışı dâhil), katalog/GHDB/özel dork dosyaları, CLI komutları ve Google CSE/HTTP mock'larını kapsar. Ağ gerektirmeyen testler saniyeler içinde tamamlanır.
+106 test; HTML/URL ayrıştırıcıları, 12 motorun tamamının parser'ları (gerçek DDG fixture'ı dâhil), sorgu doğrulama/gevşetme/oluşturucu/varyantlar, alaka filtresi, motor zinciri + cooldown + zehirli sonuç geri çekilmesi + `multi` fan-out birleştirmesi, SQLite tekilleştirme/resume, rapor üretimi (XSS kaçışı dâhil), katalog/GHDB/özel dork dosyaları, alt alan adı kaynakları/DoH/brute-force/takeover mantığı, teknoloji parmak izi, çoklu hedef ve CLI komutlarını kapsar. Ağ gerektirmeyen testler saniyeler içinde tamamlanır.
 
 Canlı uç noktalar zamanla değiştiği için entegrasyon doğrulaması için şu komutlar kullanılabilir:
 

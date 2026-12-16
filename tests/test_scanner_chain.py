@@ -5,7 +5,7 @@ from pathlib import Path
 from rich.console import Console
 
 from dorkhit.config import load_config
-from dorkhit.engines import ChainEvent, ChainResult, EngineManager
+from dorkhit.engines import ENGINE_CLASSES, ChainEvent, ChainResult, EngineManager
 from dorkhit.engines.base import BaseEngine
 from dorkhit.models import QueryItem, SearchResult
 from dorkhit.scanner import Scanner
@@ -127,10 +127,57 @@ class EngineChainTests(unittest.TestCase):
         self.assertEqual(self.manager.resolve_chain("ddg", fallback=False), ["duckduckgo"])
         chain = self.manager.resolve_chain("google", fallback=True)
         self.assertEqual(chain[0], "google")
-        self.assertEqual(len(chain), 7)
+        self.assertEqual(len(chain), len(ENGINE_CLASSES))
+        for name in ("duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo", "startpage", "ecosia", "yandex", "qwant", "wiby"):
+            self.assertIn(name, chain)
         auto = self.manager.resolve_chain("auto", fallback=True)
         self.assertEqual(auto[0], "duckduckgo")  # Google anahtari yokken hizli motor once
         self.assertIn("google", auto)
+        self.assertEqual(auto[-1], "google")
+        # multi modu: yapilandirilan motor listesini dondurur
+        self.cfg.set("general.multi_engines", ["brave", "qwant", "wiby", "bilinmeyen"])
+        self.assertEqual(self.manager.resolve_chain("multi", fallback=True), ["brave", "qwant", "wiby"])
+        self.assertEqual(self.manager.resolve_chain("hepsi", fallback=False), ["brave", "qwant", "wiby"])
+        self.cfg.set("general.multi_engines", [])
+        self.assertGreaterEqual(len(self.manager.resolve_chain("multi")), 12)
+
+    def test_multi_mode_combines_results(self):
+        self.cfg.set("general.multi_engines", ["duckduckgo", "bing", "brave"])
+        ddg = self._install("duckduckgo", {0: {"results": [
+            ("https://example.com/a", "A", "admin page"),
+            ("https://example.com/shared?utm_source=ddg", "Shared", "admin"),
+        ]}})
+        bing = self._install("bing", {0: {"results": [
+            ("https://example.com/b", "B", "admin page"),
+            ("https://example.com/shared", "Shared", "admin shared"),
+        ]}})
+        self._install("brave", {"blocked": "rate_limited"})
+        result = self.manager.search_chain("site:example.com admin", engine="multi", pages=1)
+        urls = sorted(r.url for r in result.results)
+        self.assertEqual(urls, ["https://example.com/a", "https://example.com/b", "https://example.com/shared?utm_source=ddg"])
+        shared = next(r for r in result.results if "shared" in r.url)
+        self.assertEqual(shared.metadata["seen_in"], ["duckduckgo", "bing"])
+        self.assertEqual(shared.snippet, "admin shared")
+        self.assertEqual(result.engines_used, ["duckduckgo", "bing"])
+        self.assertIn("brave", result.blocked_engines)
+        self.assertTrue(any(e.engine == "multi" and "birlestirilen" in e.message for e in result.events))
+        self.assertEqual(len(ddg.calls), 1)
+        self.assertEqual(len(bing.calls), 1)
+
+    def test_multi_mode_respects_limit_and_cooldown(self):
+        self.cfg.set("general.multi_engines", ["duckduckgo", "bing"])
+        self._install("duckduckgo", {0: {"results": [("https://example.com/1", "1", "admin")]}})
+        self._install("bing", {0: {"results": [("https://example.com/2", "2", "admin"), ("https://example.com/3", "3", "admin")]}})
+        result = self.manager.search_chain("site:example.com admin", engine="multi", pages=1, limit=2)
+        self.assertEqual(len(result.results), 2)
+        # Engellerden sonra cooldown: multi modu da cooldown'a uyar
+        self._install("brave", {"blocked": "captcha"})
+        self.cfg.set("general.multi_engines", ["brave"])
+        first = self.manager.search_chain("site:example.com admin", engine="multi", pages=1)
+        self.assertEqual(first.results, [])
+        second = self.manager.search_chain("site:example.com admin", engine="multi", pages=1)
+        self.assertEqual(second.results, [])
+        self.assertTrue(any("cooldown" in e.message for e in second.events))
 
 
 class FakeManager:
@@ -294,6 +341,18 @@ class ScannerTests(unittest.TestCase):
         items, info = scanner.build_target_queries("example.com", "nonexistent-profile", {"source": "builtin"})
         self.assertEqual(items, [])
         self.assertEqual(info["total"], 0)
+
+    def test_exclude_domains_applied_to_queries(self):
+        scanner = self._scanner(FakeManager({}))
+        items, info = scanner.build_target_queries(
+            "example.com", "quick", {"source": "builtin", "exclude_domains": ["github.com", "wikipedia.org"]}
+        )
+        self.assertGreater(len(items), 5)
+        self.assertTrue(all("-site:github.com" in item.query and "-site:wikipedia.org" in item.query for item in items))
+        search_items = scanner.build_search_queries(["site:example.com admin", "-site:x.com foo"],
+                                                    {"exclude_domains": ["spam.org"]})
+        self.assertEqual(search_items[0].query, "site:example.com admin -site:spam.org")
+        self.assertEqual(search_items[1].query, "-site:x.com foo -site:spam.org")
 
 
 if __name__ == "__main__":
