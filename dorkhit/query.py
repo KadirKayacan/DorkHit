@@ -18,8 +18,6 @@ OPERATORS = {
 }
 DEPRECATED_OPERATORS = {"cache", "link", "info", "related", "stocks", "location"}
 CORE_RESTRICTIVE_OPS = {"site", "filetype", "ext"}
-SOFT_OPS = {"inurl", "allinurl", "intitle", "allintitle", "intext", "allintext", "inanchor", "allinanchor"}
-DATE_OPS = {"before", "after", "daterange"}
 URL_SCHEMES = {"http", "https", "ftp", "mailto", "file", "data", "javascript", "chrome", "about", "view-source"}
 
 _WS_RE = re.compile(r"\s+")
@@ -139,27 +137,6 @@ def parse_tokens(query: str) -> list[Token]:
     return _tokenize(query or "")
 
 
-def _render(tokens: list[Token]) -> str:
-    parts: list[str] = []
-    for tok in tokens:
-        text = tok.raw
-        if tok.kind == "lparen":
-            text = "(" + text
-        if tok.kind == "rparen":
-            text = text + ")"
-        parts.append(text)
-    # Parantezleri kelimelere yapistirmadan duzgun boslukla birlestir.
-    out = ""
-    for part in parts:
-        if not out:
-            out = part
-        elif part in (")",) or out.endswith("("):
-            out += part
-        else:
-            out += " " + part
-    return _WS_RE.sub(" ", out).strip()
-
-
 def validate_query(query: str) -> list[QueryIssue]:
     issues: list[QueryIssue] = []
     q = (query or "").strip()
@@ -194,7 +171,7 @@ def validate_query(query: str) -> list[QueryIssue]:
             if not tok.value.strip():
                 issues.append(QueryIssue("error", f"Operator '{tok.name}:' requires a value."))
             if tok.name in DEPRECATED_OPERATORS:
-                issues.append(QueryIssue("warning", f"'{tok.name}:' is no longer supported by Google; try archive sources (--deep)."))
+                issues.append(QueryIssue("warning", f"'{tok.name}:' is deprecated; use a supported operator instead."))
             if tok.name in ("filetype", "ext") and tok.value.startswith("."):
                 issues.append(QueryIssue("warning", f"'{tok.name}:{tok.value}' contains a dot; write it without the dot, e.g. filetype:pdf."))
             if tok.name == "site" and ("/" in tok.value or tok.value.startswith("http")):
@@ -215,6 +192,11 @@ def validate_query(query: str) -> list[QueryIssue]:
     if "filetype:" in q.lower() and re.search(r"\bext:", q, re.I):
         issues.append(QueryIssue("info", "Both filetype: and ext: are used; they serve the same purpose."))
     return issues
+
+
+def tokenize_query(query: str) -> list[Token]:
+    """Public tokenizer used by the dork matcher."""
+    return _tokenize(query or "")
 
 
 def extract_query_info(query: str) -> QueryInfo:
@@ -344,78 +326,6 @@ def scope_query_items(dorks, target: str | None) -> list[QueryItem]:
             tags=list(dork.tags),
         ))
     return items
-
-
-def _join_tokens(tokens: list[Token]) -> str:
-    return _render(tokens)
-
-
-def relax_variants(query: str, max_variants: int = 3) -> list[str]:
-    """Generates progressively relaxed alternatives when results are scarce."""
-    original = _WS_RE.sub(" ", (query or "").strip())
-    if not original or max_variants <= 0:
-        return []
-    tokens = _tokenize(original)
-    candidates: list[str] = []
-
-    # 1) Drop date filters and turn soft operators into plain words.
-    step1: list[Token] = []
-    for tok in tokens:
-        if tok.kind == "op" and tok.name in DATE_OPS and not tok.negated:
-            continue
-        if tok.kind == "op" and tok.name in SOFT_OPS and not tok.negated:
-            words = tok.value.strip().strip('"')
-            for word in words.split():
-                step1.append(Token("term", word, value=word))
-            continue
-        step1.append(tok)
-    candidates.append(_join_tokens(step1))
-
-    # 2) Drop content restrictions (filetype/ext); keep site + keywords.
-    step2: list[Token] = []
-    for tok in step1:
-        if tok.kind == "op" and tok.name in ("filetype", "ext") and not tok.negated:
-            continue
-        step2.append(tok)
-    candidates.append(_join_tokens(step2))
-
-    # 3) Remove the site: restriction to search the same pattern globally.
-    step3: list[Token] = []
-    for tok in step2:
-        if tok.kind == "op" and tok.name == "site" and not tok.negated:
-            continue
-        step3.append(tok)
-    candidates.append(_join_tokens(step3))
-
-    # 4) Remove quotes from phrases (individual words match more broadly).
-    step4: list[Token] = []
-    for tok in step3:
-        if tok.kind == "phrase":
-            for word in tok.value.split():
-                step4.append(Token("term", word, value=word))
-            continue
-        step4.append(tok)
-    candidates.append(_join_tokens(step4))
-
-    # 5) Last resort: keywords only.
-    info = extract_query_info(original)
-    if info.keywords:
-        candidates.append(" ".join(f'"{k}"' if " " in k else k for k in info.keywords[:4]))
-
-    seen = {original}
-    out: list[str] = []
-    for cand in candidates:
-        cand = _WS_RE.sub(" ", (cand or "").strip())
-        if not cand or cand in seen:
-            continue
-        # Skip meaningless shortcuts (e.g. a bare "site:x").
-        if re.fullmatch(r"(-?\w+:\S+\s*)+", cand) and not extract_query_info(cand).keywords:
-            continue
-        seen.add(cand)
-        out.append(cand)
-        if len(out) >= max_variants:
-            break
-    return out
 
 
 def apply_exclusions(query: str, excludes: list[str] | None) -> str:

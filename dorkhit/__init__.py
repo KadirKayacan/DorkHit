@@ -1,7 +1,7 @@
 """DorkHit - advanced Google dorking and OSINT suite."""
 
-__version__ = "1.5.0"
+__version__ = "2.0.0"
 __app_name__ = "DorkHit"
 __developer__ = "kadirkayacan"
 __developer_handle__ = "@kadirkayacan"
-__tagline__ = "Advanced Google Dorking & OSINT Suite"
+__tagline__ = "Target Dorking & Exposure Discovery"

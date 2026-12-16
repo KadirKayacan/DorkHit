@@ -36,7 +36,7 @@ from .utils import beautiful_host, normalize_domain
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 DEFAULT_SOURCES = [
     "certspotter", "crtsh", "hackertarget", "rapiddns", "urlscan", "wayback",
-    "subdomaincenter", "commoncrawl",
+    "subdomaincenter",
 ]
 KEYED_SOURCES = ["virustotal", "otx"]
 ALL_SOURCES = DEFAULT_SOURCES + KEYED_SOURCES
@@ -45,7 +45,6 @@ SOURCE_ALIASES = {
     "crt.sh": "crtsh", "crtsh": "crtsh",
     "subdomain.center": "subdomaincenter", "subdomain-center": "subdomaincenter",
     "subdomaincenter": "subdomaincenter",
-    "commoncrawl": "commoncrawl", "common-crawl": "commoncrawl", "cc": "commoncrawl",
     "vt": "virustotal", "virustotal": "virustotal",
     "alienvault": "otx", "otx": "otx",
 }
@@ -387,67 +386,6 @@ def src_subdomain_center(domain: str, timeout: float) -> tuple[list[tuple[str, l
     return hits, "" if hits else "no results"
 
 
-_CC_CACHE: dict[str, Any] = {"ts": 0.0, "collections": []}
-_CC_LOCK = threading.Lock()
-
-
-def _cc_collections(timeout: float) -> list[dict[str, str]]:
-    now = time.time()
-    with _CC_LOCK:
-        if _CC_CACHE["collections"] and now - float(_CC_CACHE["ts"]) < 12 * 3600:
-            return list(_CC_CACHE["collections"])
-    response = _get("https://index.commoncrawl.org/collinfo.json", timeout=timeout, headers={"Accept": "application/json"})
-    if response is None or response.status_code != 200:
-        return list(_CC_CACHE["collections"])
-    try:
-        data = response.json()
-    except ValueError:
-        return list(_CC_CACHE["collections"])
-    collections = [{"id": str(item.get("id")), "api": str(item.get("cdx-api"))} for item in data
-                   if isinstance(item, dict) and item.get("cdx-api")]
-    with _CC_LOCK:
-        _CC_CACHE["ts"] = now
-        _CC_CACHE["collections"] = collections
-    return collections
-
-
-def src_commoncrawl(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
-    """Finds archived hosts via the Common Crawl CDX index using a `*.domain` query."""
-    collections = _cc_collections(min(timeout, 10.0))
-    if not collections:
-        return [], "could not fetch collection list"
-    seen: set[str] = set()
-    errors: list[str] = []
-    for collection in collections[:3]:
-        response = _get(
-            collection["api"],
-            params={"url": f"*.{domain}", "output": "json", "fl": "url", "limit": "500"},
-            timeout=timeout, headers={"Accept": "application/json"},
-        )
-        if response is None:
-            errors.append(f"{collection['id']}: network error")
-            continue
-        if response.status_code != 200:
-            errors.append(f"{collection['id']}: HTTP {response.status_code}")
-            continue
-        for line in (response.text or "").splitlines():
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            host = _clean_host(beautiful_host(str(row.get("url") or "")))
-            if host and _in_scope(host, domain):
-                seen.add(host)
-        if seen:
-            break
-    if seen:
-        return [(h, [], []) for h in sorted(seen)], ""
-    return [], "; ".join(errors[:2]) or "no results"
-
-
 def _keyed_names(data: Any, keys: tuple[str, ...], domain: str) -> list[tuple[str, list[str], list[str]]]:
     names: list[str] = []
     if isinstance(data, dict):
@@ -527,7 +465,6 @@ _SOURCE_FUNCS = {
     "urlscan": src_urlscan,
     "wayback": src_wayback,
     "subdomaincenter": src_subdomain_center,
-    "commoncrawl": src_commoncrawl,
 }
 _KEYED_FUNCS = {
     "virustotal": src_virustotal,
@@ -957,7 +894,7 @@ __all__ = [
     "DohResolver", "DEFAULT_SOURCES", "PASSIVE_SOURCES", "SOURCE_NAMES", "ALL_SOURCES", "KEYED_SOURCES",
     "TAKEOVER_FINGERPRINTS", "enumerate_subdomains", "detect_wildcard", "brute_force_subdomains",
     "load_wordlist", "takeover_hint", "get_subdomains", "src_certspotter", "src_crtsh", "src_hackertarget",
-    "src_rapiddns", "src_urlscan", "src_wayback", "src_subdomain_center", "src_commoncrawl",
+    "src_rapiddns", "src_urlscan", "src_wayback", "src_subdomain_center",
     "src_virustotal", "src_otx",
 ]
 

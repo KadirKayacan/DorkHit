@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 import traceback
@@ -20,30 +19,31 @@ from . import __developer_handle__, __tagline__, __version__
 from .config import Config, load_config, parse_set_value
 from .cve import build_cve_report, extract_cves, verify_cves
 from .dorks import DorkCatalog
-from .engines import ENGINE_ALIASES, ENGINE_CLASSES, MULTI_NAMES, EngineManager
+from .google_cse import GoogleCSEClient
 from .models import QueryItem, ScanSummary
-from .query import search_url, validate_query
+from .query import extract_query_info, search_url, validate_query
 from .recon import run_recon
 from .report import export_scan, write_single_report
 from .scanner import Scanner, print_scan_result
 from .storage import Storage
 from .ui import (
-    banner, footer, print_json, render_cves, render_dorks_table, render_health_table, render_queries_table,
+    banner, footer, print_json, render_cves, render_dorks_table, render_queries_table,
     render_recon, render_results, render_scans_table, render_validation,
 )
 from .utils import beautiful_host, normalize_domain, truncate
 
 EPILOG = f"""\
 Examples:
-  dorkhit scan example.com                         quick exposure scan (23 dorks)
-  dorkhit scan example.com --profile bugbounty --verify --deep
-  dorkhit search 'site:example.com ext:env'         single dork query
-  dorkhit recon example.com --brute                 subdomains, DNS, live hosts, TLS
-  dorkhit cve CVE-2024-3400                         verify a CVE (NVD + KEV + EPSS)
-  dorkhit results last --verdict confirmed          filter stored results
-  dorkhit report last -f html --open                export a report
-  dorkhit dorks update                              download GHDB (7,944+ dorks)
-  dorkhit doctor                                    dependency and engine health
+  dorkhit scan example.com                         target exposure scan (default profile: quick)
+  dorkhit scan example.com --profile full --verify
+  dorkhit search 'site:example.com ext:env'        target-scoped dork (no API key needed)
+  dorkhit search 'intitle:"index of" "parent directory"'   global dork (uses Google CSE)
+  dorkhit recon example.com --brute                subdomains, DNS, live hosts, TLS
+  dorkhit cve CVE-2024-3400                        verify a CVE (NVD + KEV + EPSS)
+  dorkhit results last --verdict confirmed         filter stored results
+  dorkhit report last -f html --open               export a report
+  dorkhit dorks update                             download GHDB (7,944+ dorks)
+  dorkhit doctor                                   dependencies, keys and source status
 
 Developer: {__developer_handle__}
 """
@@ -72,41 +72,19 @@ def add_global_flags(parser: argparse.ArgumentParser, suppress: bool = False) ->
 
 
 def add_run_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("-e", "--engine", default=None,
-                        help="Engine: auto (default fallback chain), multi (all engines in parallel), or google|duckduckgo|bing|brave|searx|mojeek|yahoo")
-    parser.add_argument("--multi-engines", default=None, metavar="LIST",
-                        help="Comma-separated engines for multi mode")
     parser.add_argument("--exclude-domain", action="append", default=None, metavar="DOMAIN",
                         help="Exclude a domain from every query (-site:DOMAIN); repeatable")
-    parser.add_argument("-p", "--pages", type=int, default=None, help="Pages per engine (default: 1)")
-    parser.add_argument("--workers", type=int, default=None, help="Parallel queries (default: 3)")
-    parser.add_argument("--timeout", type=float, default=None, help="HTTP timeout in seconds")
-    parser.add_argument("--delay", type=float, default=None, help="Minimum delay between requests in seconds")
-    parser.add_argument("--proxy", default=None, help="Proxy URL or comma-separated pool (round-robin)")
-    parser.add_argument("-H", "--header", action="append", default=None, metavar="NAME: VALUE", help="Extra HTTP header")
-    parser.add_argument("--captcha-bridge", action="store_true", help="Open browser and wait for user on captcha/JS walls")
-    parser.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification")
-    parser.add_argument("--deep", action="store_true",
-                        help="Run archive/index sources (Wayback, Common Crawl, URLScan) for every target-scoped query")
-    parser.add_argument("--deep-sources", default=None, help="Deep sources: wayback,commoncrawl,urlscan,grepapp,github")
-    parser.add_argument("--deep-limit", type=int, default=None, help="Max results per deep source")
-    parser.add_argument("--no-archive-fallback", action="store_true",
-                        help="Do not automatically query archive sources when search engines return nothing")
-    parser.add_argument("--smart", action="store_true", help="Relax the query automatically when too few results are found")
-    parser.add_argument("--min-results", type=int, default=None, help="Minimum results before smart relaxation triggers")
-    parser.add_argument("--max-relaxed", type=int, default=None, help="Maximum relaxed variants to try")
-    parser.add_argument("--verify", action="store_true",
-                        help="Fetch every result and attach HTTP status, tech stack and an evidence-based exposure verdict")
-    parser.add_argument("--verify-wayback", action="store_true", help="Also look up a Wayback snapshot during verification")
-    parser.add_argument("--no-fallback", action="store_true", help="Do not fall back to other engines")
-    parser.add_argument("--limit", type=int, default=None, dest="limit_per_query", help="Max results per query (0 = unlimited)")
+    parser.add_argument("--limit", type=int, default=None, dest="limit_per_query",
+                        help="Max results per query (default: 50; 0 = unlimited)")
     parser.add_argument("--limit-queries", type=int, default=None, help="Max queries to run")
-    parser.add_argument("--shuffle", action="store_true", help="Shuffle query order")
+    parser.add_argument("--workers", type=int, default=None, help="Parallel query workers (default: 3)")
+    parser.add_argument("--timeout", type=float, default=None, help="Network timeout in seconds")
+    parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None,
+                        help="Fetch matched URLs and attach evidence-based verdicts (default: on)")
     parser.add_argument("-o", "--output-dir", default=None, help="Directory for report files")
     parser.add_argument("--formats", default=None, help="Report formats: html,json,jsonl,csv,md,txt or all")
     parser.add_argument("--no-report", action="store_true", help="Do not write report files automatically")
-    parser.add_argument("--stream-jsonl", default=None, metavar="FILE", help="Append results to a JSONL file as they arrive")
-    parser.add_argument("-s", "--silent", action="store_true", help="Print only result URLs (pipeline friendly)")
+    parser.add_argument("-s", "--silent", action="store_true", help="Print only result URLs")
     parser.add_argument("--json", dest="json_output", action="store_true", help="Machine-readable JSON output")
     parser.add_argument("--show", type=int, default=15, help="Results shown on screen (default: 15)")
     parser.add_argument("--snippets", action="store_true", help="Show snippets under each result")
@@ -117,30 +95,6 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
 # ---------------------------------------------------------------------------
 def build_context(args: argparse.Namespace) -> Ctx:
     cfg = load_config(getattr(args, "workspace", None), getattr(args, "config", None))
-    for attr, path in [
-        ("engine", "general.engine"), ("pages", "general.pages"), ("workers", "general.workers"),
-        ("timeout", "general.timeout"), ("delay", "general.delay"), ("proxy", "general.proxy"),
-        ("limit_per_query", "general.limit_per_query"), ("min_results", "general.min_results"),
-    ]:
-        value = getattr(args, attr, None)
-        if value is not None:
-            cfg.set(path, value)
-    if getattr(args, "captcha_bridge", False):
-        cfg.set("general.captcha_bridge", True)
-    if getattr(args, "insecure", False):
-        cfg.set("general.insecure", True)
-    multi_engines = getattr(args, "multi_engines", None)
-    if multi_engines:
-        cfg.set("general.multi_engines", [m.strip().lower() for m in str(multi_engines).split(",") if m.strip()])
-    headers = getattr(args, "header", None)
-    if headers:
-        merged = dict(cfg.get("general.headers", {}) or {})
-        for raw in headers:
-            if ":" in raw:
-                key, value = raw.split(":", 1)
-                if key.strip():
-                    merged[key.strip()] = value.strip()
-        cfg.set("general.headers", merged)
     width = None
     if not sys.stdout.isatty():
         try:
@@ -152,40 +106,25 @@ def build_context(args: argparse.Namespace) -> Ctx:
 
 
 def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
-    engine = str(cfg.get("general.engine", "auto") or "auto").strip().lower()
-    valid_engines = set(ENGINE_CLASSES) | set(ENGINE_ALIASES) | {"auto"} | MULTI_NAMES
-    if engine not in valid_engines:
-        raise ValueError(f"Unknown engine: {engine}. Valid engines: auto, multi, {', '.join(ENGINE_CLASSES)}")
     formats_raw = getattr(args, "formats", None)
     if formats_raw:
         formats = [f.strip().lower() for f in str(formats_raw).split(",") if f.strip()]
     else:
         formats = list(cfg.get("output.report_formats") or ["html", "json", "csv", "md"])
-    deep_sources = None
-    raw_sources = getattr(args, "deep_sources", None)
-    if raw_sources:
-        deep_sources = [s.strip().lower() for s in str(raw_sources).split(",") if s.strip()]
+    verify_arg = getattr(args, "verify", None)
+    verify = bool(cfg.get("general.verify", True)) if verify_arg is None else bool(verify_arg)
+    limit_arg = getattr(args, "limit_per_query", None)
+    limit = int(cfg.get("general.limit_per_query", 50) or 50) if limit_arg is None else int(limit_arg)
     return {
-        "engine": engine,
-        "pages": int(cfg.get("general.pages", 1) or 1),
-        "workers": int(cfg.get("general.workers", 3) or 3),
-        "limit_per_query": int(cfg.get("general.limit_per_query", 0) or 0),
-        "allow_fallback": not bool(getattr(args, "no_fallback", False)),
-        "deep": bool(getattr(args, "deep", False)),
-        "deep_sources": deep_sources,
-        "deep_limit": int(getattr(args, "deep_limit", None) or cfg.get("general.deep_limit", 100) or 100),
-        "archive_fallback": not bool(getattr(args, "no_archive_fallback", False)),
-        "verify": bool(getattr(args, "verify", False)),
-        "verify_wayback": bool(getattr(args, "verify_wayback", False)),
-        "smart": bool(getattr(args, "smart", False)),
-        "min_results": int(cfg.get("general.min_results", 1) or 1),
-        "max_relaxed": int(getattr(args, "max_relaxed", None) or 2),
-        "shuffle": bool(getattr(args, "shuffle", False)),
+        "workers": int(getattr(args, "workers", None) or cfg.get("general.workers", 3) or 3),
+        "timeout": float(getattr(args, "timeout", None) or cfg.get("general.timeout", 15) or 15),
+        "limit_per_query": max(0, limit),
+        "verify": verify,
+        "verify_limit": int(cfg.get("general.verify_limit", 80) or 80),
         "limit_queries": int(getattr(args, "limit_queries", None) or 0),
         "output_dir": getattr(args, "output_dir", None) or "",
         "report_formats": formats,
         "auto_report": (not bool(getattr(args, "no_report", False))) and bool(cfg.get("general.auto_report", True)),
-        "stream_jsonl": getattr(args, "stream_jsonl", None) or "",
         "target": "",
         "exclude_domains": [d.strip() for d in (getattr(args, "exclude_domain", None) or []) if d.strip()],
     }
@@ -250,7 +189,8 @@ def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
     quiet = bool(args.silent or args.json_output)
     store = _open_store(ctx.cfg)
     try:
-        scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=quiet)
+        scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=quiet,
+                          verbose=bool(getattr(args, "verbose", False)))
         items = scanner.build_search_queries(queries, options)
         for item in items:
             for issue in validate_query(item.query):
@@ -259,7 +199,33 @@ def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
         if not items:
             ctx.console.print("No valid queries left.", markup=False)
             return 2
-        summary = scanner.run(items, options=options, kind="search", target="", profile="")
+        # Target-scoped queries run through keyless URL discovery. A single
+        # site: domain is enough; global queries require Google CSE keys.
+        site_domains: list[str] = []
+        for item in items:
+            info = extract_query_info(item.query)
+            for site in info.sites[:1]:
+                domain = normalize_domain(site)
+                if domain and domain not in site_domains:
+                    site_domains.append(domain)
+        target = site_domains[0] if len(site_domains) == 1 else ""
+        if not target and not GoogleCSEClient(ctx.cfg).enabled:
+            ctx.console.print(
+                "Global web search requires Google CSE keys. Configure them with:\n"
+                "  dorkhit config set keys.google_api_key=YOUR_KEY\n"
+                "  dorkhit config set keys.google_cx=YOUR_CX\n"
+                "Tip: target-scoped queries such as \"site:example.com ext:env\" work without any key.",
+                markup=False,
+            )
+            return 2
+        if len(site_domains) > 1 and not GoogleCSEClient(ctx.cfg).enabled:
+            ctx.console.print(
+                "Queries reference multiple different site: domains. Run one site per command "
+                "or configure Google CSE keys for cross-site queries.",
+                markup=False,
+            )
+            return 2
+        summary = scanner.run(items, options=options, kind="search", target=target, profile="")
         return _emit_scan_output(store, summary, args, ctx)
     finally:
         store.close()
@@ -319,7 +285,8 @@ def cmd_scan(args: argparse.Namespace, ctx: Ctx) -> int:
     quiet = bool(args.silent or args.json_output)
     store = _open_store(ctx.cfg)
     try:
-        scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=quiet)
+        scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=quiet,
+                          verbose=bool(getattr(args, "verbose", False)))
         if getattr(args, "resume", None):
             scan_id = _resolve_scan_id(store, args.resume)
             summary = scanner.run(options=options, resume_scan_id=scan_id)
@@ -631,7 +598,7 @@ def cmd_results(args: argparse.Namespace, ctx: Ctx) -> int:
                 footer(ctx.console)
             return 0
         scan_id = _resolve_scan_id(store, args.scan)
-        rows = store.get_results(scan_id, engine=args.engine, domain=args.domain, status=args.status,
+        rows = store.get_results(scan_id, engine=args.source, domain=args.domain, status=args.status,
                                  source_kind=args.source_kind, limit=None)
         if args.verdict:
             wanted = args.verdict.lower()
@@ -690,12 +657,12 @@ def cmd_config(args: argparse.Namespace, ctx: Ctx) -> int:
         return 0
     if sub == "set":
         if "." not in args.key or "=" not in args.key:
-            ctx.console.print("Usage: dorkhit config set section.key=value  (e.g. general.engine=duckduckgo)", markup=False)
+            ctx.console.print("Usage: dorkhit config set section.key=value  (e.g. general.verify=false)", markup=False)
             return 2
         key, value = args.key.split("=", 1)
         section, _, name = key.partition(".")
         if not section or not name or section not in cfg.data:
-            ctx.console.print(f"Invalid setting or section: {key}. Example: general.engine=duckduckgo", markup=False)
+            ctx.console.print(f"Invalid setting or section: {key}. Example: general.verify=false", markup=False)
             return 2
         parsed_value = parse_set_value(value)
         cfg.set(key, parsed_value)
@@ -717,45 +684,39 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     import importlib.util
     import platform
 
-    info = {
-        "tool": f"DorkHit {__version__}", "developer": __developer_handle__,
-        "python": platform.python_version(), "platform": platform.platform(),
-        "workspace": str(cfg.home), "config": str(cfg.config_file), "database": str(cfg.db_path),
-    }
-
     def has_module(name: str) -> bool:
         try:
             return importlib.util.find_spec(name) is not None
         except Exception:
             return False
 
-    optional = {"playwright": has_module("playwright"), "curl_cffi": has_module("curl_cffi"), "socks (PySocks)": has_module("socks")}
+    cse = GoogleCSEClient(cfg)
     keys = {
-        "google_cse": bool(cfg.secret("keys.google_api_key") and cfg.secret("keys.google_cx")),
-        "github_token": bool(cfg.secret("keys.github_token")),
+        "google_cse": cse.enabled,
         "virustotal_api_key": bool(cfg.secret("keys.virustotal_api_key")),
         "otx_api_key": bool(cfg.secret("keys.otx_api_key")),
         "nvd_api_key": bool(cfg.secret("keys.nvd_api_key")),
     }
+    info = {
+        "tool": f"DorkHit {__version__}", "developer": __developer_handle__,
+        "python": platform.python_version(), "platform": platform.platform(),
+        "workspace": str(cfg.home), "config": str(cfg.config_file), "database": str(cfg.db_path),
+    }
+    optional = {"requests": has_module("requests"), "rich": has_module("rich")}
     internet = False
     internet_detail = "disabled"
     if not args.offline:
         try:
             import requests
-            response = requests.get("https://example.com", timeout=8, headers={"User-Agent": f"DorkHit/{__version__}"})
+            response = requests.get("https://example.com", timeout=8,
+                                    headers={"User-Agent": f"DorkHit/{__version__}"})
             internet = response.status_code < 500
             internet_detail = f"HTTP {response.status_code}"
         except Exception as exc:
             internet_detail = f"{type(exc).__name__}: {exc}"[:120]
-    healths = []
-    if not args.offline:
-        manager = EngineManager(cfg)
-        try:
-            healths = manager.health_all(parallel=True)
-        except Exception as exc:
-            ctx.console.print(f"Health check failed: {exc}", markup=False)
-    payload = {"info": info, "optional_deps": optional, "keys": keys,
-               "internet": {"ok": internet, "detail": internet_detail}, "engines": [h.to_dict() for h in healths]}
+    payload = {"info": info, "deps": optional, "keys": keys,
+               "discovery": ["urlscan", "wayback", "robots/sitemap/homepage"],
+               "internet": {"ok": internet, "detail": internet_detail}}
     if args.json_output:
         print_json(payload)
         return 0
@@ -768,14 +729,13 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     table.add_row("Workspace", info["workspace"])
     table.add_row("Config", f"{info['config']} ({'present' if cfg.config_file.exists() else 'not created'})")
     table.add_row("Internet", f"{'OK' if internet else 'NO'} ({internet_detail})")
-    table.add_row("Optional packages", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in optional.items()))
+    table.add_row("Keyless target discovery", "URLScan · Wayback · robots.txt · sitemap · homepage links")
+    table.add_row("Google CSE (global search)", "configured" if cse.enabled else
+                  "not configured (optional: set keys.google_api_key + keys.google_cx)")
     table.add_row("API keys", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in keys.items()))
     ctx.console.print(table)
-    if healths:
-        render_health_table(ctx.console, healths)
-    ctx.console.print("Tips: for reliable Google access set GOOGLE_API_KEY + GOOGLE_CX (free CSE) or install Playwright and "
-                      "set general.google_playwright=true. Archive fallback (Wayback/URLScan) runs automatically during scans "
-                      "when search engines are blocked.", markup=False)
+    ctx.console.print("Target scans (dorkhit scan) and site-scoped searches work without any API key. "
+                      "Global search (no site: filter) uses Google CSE when keys are configured.", markup=False)
     footer(ctx.console)
     return 0
 
@@ -799,7 +759,7 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     # scan
-    p = new_sub("scan", "Target scan with the built-in dork catalog (default profile: quick)")
+    p = new_sub("scan", "Target exposure scan: discovers public URLs and matches dorks locally")
     p.add_argument("target_pos", nargs="*", help="Target domain(s), e.g. dorkhit scan example.com")
     p.add_argument("-t", "--target", action="append", default=[], metavar="DOMAIN", help="Target domain or URL (repeatable)")
     p.add_argument("--target-file", default=None, metavar="FILE", help="Target list file or recon JSON")
@@ -816,7 +776,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_scan)
 
     # search
-    p = new_sub("search", "Run one or more dork queries")
+    p = new_sub("search", "Run dork queries: keyless for site:target queries, Google CSE for global queries")
     p.add_argument("query_pos", nargs="*", help="Dork query (positional)")
     p.add_argument("-q", "--query", action="append", default=[], help="Dork query (repeatable; stdin also accepted)")
     add_run_options(p)
@@ -832,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--brute", action="store_true", help="Active subdomain brute-force over DoH")
     p.add_argument("--wordlist", default=None, metavar="FILE", help="Brute-force wordlist (default: built-in)")
     p.add_argument("--sources", default=None, metavar="LIST",
-                   help="Passive sources: certspotter,crtsh,hackertarget,rapiddns,urlscan,wayback,subdomaincenter,commoncrawl,virustotal,otx or all")
+                   help="Passive sources: certspotter,crtsh,hackertarget,rapiddns,urlscan,wayback,subdomaincenter,virustotal,otx or all")
     p.add_argument("--workers", type=int, default=8, help="Parallel HTTP/brute workers (default: 8)")
     p.add_argument("--timeout", type=float, default=None, help="Timeout in seconds")
     p.add_argument("--max-hosts", type=int, default=0, help="Max hosts to probe over HTTP (0 = unlimited)")
@@ -850,14 +810,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_cve)
 
-    # results (history when no scan argument)
+    # results
     p = new_sub("results", "List scan history or filter results of a stored scan")
     p.add_argument("scan", nargs="?", default=None, help="Scan ID or 'last' (omit to list recent scans)")
     p.add_argument("--limit", type=int, default=50, help="Max rows to show (0 = unlimited)")
-    p.add_argument("--engine", default=None, help="Source filter (bing, duckduckgo, wayback, urlscan...)")
+    p.add_argument("--source", default=None, help="Source filter (urlscan, wayback, sitemap, live, google...)")
     p.add_argument("--domain", default=None, help="Domain filter")
     p.add_argument("--status", default=None, help="HTTP filter: live, unverified or a status code")
-    p.add_argument("--source-kind", default=None, help="Source kind: search, archive, index, code")
+    p.add_argument("--source-kind", default=None, help="Source kind: search, archive, index, live")
     p.add_argument("--verdict", default=None, choices=["confirmed", "probable", "informational", "not_confirmed", "error", "unverified"],
                    help="Validation verdict filter")
     p.add_argument("--urls-only", action="store_true", help="Print URLs only")
@@ -931,7 +891,7 @@ def build_parser() -> argparse.ArgumentParser:
     cp.set_defaults(func=cmd_config)
     cp = csub.add_parser("set", help="Write a setting: section.key=value")
     add_global_flags(cp, suppress=True)
-    cp.add_argument("key", help="e.g. general.engine=duckduckgo or keys.google_api_key=...")
+    cp.add_argument("key", help="e.g. general.verify=false or keys.google_api_key=...")
     cp.set_defaults(func=cmd_config)
     cp = csub.add_parser("init", help="Create the default config file")
     add_global_flags(cp, suppress=True)
@@ -940,7 +900,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda args, ctx: (p.print_help(), 0)[1])
 
     # doctor
-    p = new_sub("doctor", "System, dependency, API key and engine health check")
+    p = new_sub("doctor", "System, dependency, API key and internet check")
     p.add_argument("--offline", action="store_true", help="Skip network checks")
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_doctor)
@@ -951,10 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not args.command:
-        parser.print_help()
-        return 0
-    if not hasattr(args, "func"):
+    if not args.command or not hasattr(args, "func"):
         parser.print_help()
         return 0
     ctx = build_context(args)

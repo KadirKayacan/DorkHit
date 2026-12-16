@@ -10,49 +10,20 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "general": {
-        "engine": "auto",
-        "pages": 1,
-        "delay": 1.5,
         "timeout": 15,
         "workers": 3,
-        "proxy": "",
-        "user_agent": "",
-        "captcha_bridge": False,
-        "verify": False,
-        "deep": False,
-        "smart": False,
-        "min_results": 1,
-        "limit_per_query": 0,
-        "insecure": False,
-        "searx_auto_discover": True,
-        "searx_max_instances": 8,
-        "google_adsbot": False,
-        "google_curl_cffi": False,
-        "google_playwright": False,
-        "google_use_cse": True,
-        "google_headless": True,
-        "google_tld": "com",
-        "deep_sources": ["wayback", "commoncrawl", "urlscan"],
-        "deep_limit": 100,
+        "limit_per_query": 50,
+        "verify": True,
+        "verify_limit": 80,
         "auto_report": True,
-        "headers": {},
-        "engine_cooldown": 180,
-        "deep_cooldown": 300,
-        "multi_workers": 6,
-        "multi_engines": [
-            "google", "duckduckgo", "bing", "brave", "searx", "mojeek", "yahoo",
-        ],
+        "insecure": False,
     },
     "keys": {
         "google_api_key": "",
         "google_cx": "",
-        "github_token": "",
         "virustotal_api_key": "",
         "otx_api_key": "",
         "nvd_api_key": "",
-    },
-    "searx": {
-        "hosts": [],
     },
     "output": {
         "format": "table",
@@ -61,42 +32,32 @@ DEFAULTS: dict[str, Any] = {
 }
 
 ENV_MAP: dict[str, tuple[str, str]] = {
-    "DORKHIT_ENGINE": ("general", "engine"),
-    "DORKHIT_PROXY": ("general", "proxy"),
-    "DORKHIT_DELAY": ("general", "delay"),
     "DORKHIT_TIMEOUT": ("general", "timeout"),
     "GOOGLE_API_KEY": ("keys", "google_api_key"),
     "GOOGLE_CX": ("keys", "google_cx"),
     "GOOGLE_CSE_CX": ("keys", "google_cx"),
-    "GITHUB_TOKEN": ("keys", "github_token"),
-    "GH_TOKEN": ("keys", "github_token"),
     "VIRUSTOTAL_API_KEY": ("keys", "virustotal_api_key"),
     "OTX_API_KEY": ("keys", "otx_api_key"),
     "NVD_API_KEY": ("keys", "nvd_api_key"),
 }
 
-_SECRET_KEYS = {"google_api_key", "github_token", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
-SUPPORTED_ENGINES = ("google", "duckduckgo", "bing", "brave", "searx", "mojeek", "yahoo")
-LEGACY_ENGINES = {"quality": "auto", "scored": "auto", "best": "auto"}
-LEGACY_ENGINE_NAMES = {"ddg": "duckduckgo", "duck": "duckduckgo", "searxng": "searx", "google-cse": "google", "google_cse": "google"}
+_SECRET_KEYS = {"google_api_key", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
+_REMOVED_GENERAL_KEYS = {
+    "engine", "pages", "delay", "proxy", "user_agent", "captcha_bridge", "deep", "smart",
+    "min_results", "quality_top_n", "searx_auto_discover", "searx_max_instances",
+    "google_adsbot", "google_curl_cffi", "google_playwright", "google_use_cse",
+    "google_headless", "google_tld", "deep_sources", "deep_limit", "headers",
+    "engine_cooldown", "deep_cooldown", "multi_workers", "multi_engines",
+}
 
 
 def _normalize_config(data: dict[str, Any]) -> None:
-    """Migrates legacy settings from older config files so scans never fail on them."""
+    """Drops legacy settings from older config files (engines, presets, deep sources)."""
     general = data.setdefault("general", {})
-    engine = str(general.get("engine") or "auto").strip().lower()
-    engine = LEGACY_ENGINES.get(engine, engine)
-    engine = LEGACY_ENGINE_NAMES.get(engine, engine)
-    general["engine"] = engine
-    general.pop("quality_top_n", None)
-    raw_multi = general.get("multi_engines")
-    if isinstance(raw_multi, list):
-        cleaned: list[str] = []
-        for item in raw_multi:
-            name = LEGACY_ENGINE_NAMES.get(str(item).strip().lower(), str(item).strip().lower())
-            if name in SUPPORTED_ENGINES and name not in cleaned:
-                cleaned.append(name)
-        general["multi_engines"] = cleaned or list(SUPPORTED_ENGINES)
+    for key in list(general):
+        if key in _REMOVED_GENERAL_KEYS:
+            general.pop(key, None)
+    data.pop("searx", None)
     keys = data.get("keys")
     if isinstance(keys, dict):
         keys.pop("shodan_api_key", None)

@@ -21,7 +21,6 @@ USER_AGENTS = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
     "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
 ]
-ADSBOT_UA = "AdsBot-Google (+http://www.google.com/adsbot.html)"
 
 TRACKING_PARAMS = {
     "gclid", "fbclid", "msclkid", "dclid", "igshid", "mc_cid", "mc_eid",
@@ -109,87 +108,6 @@ def _b64decode_maybe(value: str) -> str:
     return ""
 
 
-def unwrap_url(url: str) -> str:
-    """Resolves Google/Bing/DuckDuckGo/Yahoo redirect links to the real URL."""
-    if not url:
-        return ""
-    url = html.unescape(url.strip().strip('"').strip("'"))
-    if url.startswith("//"):
-        url = "https:" + url
-
-    # Google relative redirects: /url?q=... or /goto?url=...
-    if url.startswith(("/url?", "/goto?")):
-        try:
-            params = parse_qs(urlsplit(url).query)
-        except ValueError:
-            return ""
-        for key in ("q", "url"):
-            if params.get(key):
-                candidate = unquote(params[key][0])
-                if candidate.startswith(("http://", "https://")):
-                    return candidate
-        return ""
-
-    if not url.startswith(("http://", "https://")):
-        return ""
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return ""
-    host = (parts.hostname or "").lower()
-    path = parts.path or ""
-    params = parse_qs(parts.query)
-
-    # Google: /url?q=... , /goto?url=... , www.google.*/url?...
-    if ("google." in host) and (path.startswith("/url") or path.startswith("/goto")):
-        for key in ("q", "url", "imgrefurl"):
-            if params.get(key):
-                candidate = unquote(params[key][0])
-                if candidate.startswith(("http://", "https://")):
-                    return candidate
-        return ""
-
-    # Bing: https://www.bing.com/ck/a?...&u=a1aHR0cHM6...
-    if host.endswith("bing.com") and path.startswith("/ck/"):
-        raw_u = (params.get("u") or [""])[0]
-        if raw_u.startswith("a1"):
-            decoded = _b64decode_maybe(raw_u[2:])
-            if decoded:
-                return decoded
-        if params.get("url"):
-            return unquote(params["url"][0])
-
-    # DuckDuckGo: //duckduckgo.com/l/?uddg=...
-    if "duckduckgo.com" in host and path.startswith("/l/"):
-        if params.get("uddg"):
-            return unquote(params["uddg"][0])
-
-    # Yahoo: https://r.search.yahoo.com/.../RU=<encoded>/RK=...
-    if "yahoo.com" in host:
-        m = re.search(r"/RU=([^/]+)/", path)
-        if m:
-            candidate = unquote(m.group(1))
-            if candidate.startswith(("http://", "https://")):
-                return candidate
-        for key in ("url", "u", "target"):
-            if params.get(key):
-                candidate = unquote(params[key][0])
-                if candidate.startswith(("http://", "https://")):
-                    return candidate
-        return ""
-
-    # Some Startpage / Ecosia / Yandex redirects
-    if host.endswith(("startpage.com", "ecosia.org", "yandex.com", "yandex.ru")):
-        for key in ("url", "u", "target", "redir"):
-            if params.get(key):
-                candidate = unquote(params[key][0])
-                if candidate.startswith(("http://", "https://")):
-                    return candidate
-        return ""
-
-    return url
-
-
 def is_search_engine_url(url: str) -> bool:
     host = beautiful_host(url)
     if not host:
@@ -205,7 +123,7 @@ def is_search_engine_url(url: str) -> bool:
 
 def canonicalize_url(url: str) -> str:
     """Normalizes tracking parameters and variants of the same URL."""
-    raw = unwrap_url(url)
+    raw = (url or "").strip()
     if not raw:
         return ""
     try:
@@ -236,9 +154,8 @@ def canonicalize_url(url: str) -> str:
 
 
 def clean_url(url: str) -> str:
-    """Resolves redirects and trims whitespace for display."""
-    resolved = unwrap_url(url)
-    return resolved or url.strip()
+    """Trims whitespace from a URL for display."""
+    return (url or "").strip()
 
 
 def normalize_domain(value: str) -> str:
@@ -278,69 +195,6 @@ def dedupe_preserve(items: list[str]) -> list[str]:
             seen.add(item)
             out.append(item)
     return out
-
-
-class RateLimiter:
-    """Enforces a minimum delay per key (e.g. per engine)."""
-
-    def __init__(self, default_interval: float = 1.5) -> None:
-        self.default_interval = default_interval
-        self._last: dict[str, float] = {}
-        self._locks: dict[str, threading.Lock] = {}
-        self._guard = threading.Lock()
-
-    def _lock_for(self, key: str) -> threading.Lock:
-        with self._guard:
-            lock = self._locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._locks[key] = lock
-            return lock
-
-    def wait(self, key: str, interval: float | None = None, jitter: float = 0.4) -> None:
-        gap = self.default_interval if interval is None else interval
-        if gap <= 0:
-            return
-        lock = self._lock_for(key)
-        with lock:
-            now = time.monotonic()
-            last = self._last.get(key, 0.0)
-            target = gap + random.uniform(0, max(0.0, gap * jitter))
-            remaining = (last + target) - now
-            if remaining > 0:
-                time.sleep(remaining)
-            self._last[key] = time.monotonic()
-
-
-@dataclass
-class ProxyPool:
-    """Round-robin proxy pool. An empty list means a direct connection."""
-
-    proxies: list[str]
-
-    def __post_init__(self) -> None:
-        self._index = 0
-        self._lock = threading.Lock()
-
-    @classmethod
-    def from_value(cls, value: str | None) -> "ProxyPool":
-        if not value:
-            return cls([])
-        items = [p.strip() for p in re.split(r"[,\n]", value) if p.strip()]
-        return cls(items)
-
-    def next(self) -> dict[str, str] | None:
-        if not self.proxies:
-            return None
-        with self._lock:
-            proxy = self.proxies[self._index % len(self.proxies)]
-            self._index += 1
-        return {"http": proxy, "https": proxy}
-
-    def all_proxies(self) -> list[dict[str, str] | None]:
-        if not self.proxies:
-            return [None]
-        return [{"http": p, "https": p} for p in self.proxies]
 
 
 def safe_filename(value: str, max_len: int = 80) -> str:

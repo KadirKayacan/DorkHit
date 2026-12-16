@@ -31,7 +31,7 @@ class StorageReportTests(unittest.TestCase):
         self.assertEqual(len(pending), 2)
         self.store.mark_query_started(self.qids[0])
         self.assertEqual(self.store.get_queries(self.scan_id, status="running")[0]["id"], self.qids[0])
-        # Cokme simulasyonu: running -> pending
+        # Crash simulation: running -> pending
         self.assertEqual(self.store.reset_incomplete(self.scan_id), 1)
         self.assertEqual(self.store.get_queries(self.scan_id, status="running"), [])
         self.store.finish_query(self.qids[0], "done", ["duckduckgo"], 1, elapsed=0.5)
@@ -56,7 +56,7 @@ class StorageReportTests(unittest.TestCase):
         scan = self.store.get_scan(self.scan_id)
         self.assertEqual(scan["result_count"], 1)
 
-        # Filtreler
+        # Filters
         self.assertEqual(len(self.store.get_results(self.scan_id, engine="brave")), 1)
         self.assertEqual(len(self.store.get_results(self.scan_id, engine="google")), 0)
         self.assertEqual(len(self.store.get_results(self.scan_id, domain="example.com")), 1)
@@ -89,7 +89,7 @@ class StorageReportTests(unittest.TestCase):
         self.assertIn("https://example.com/.env", html)
         self.assertIn("DB_PASSWORD=secret", html)
         self.assertIn("data-engine=\"wayback\"", html)
-        # XSS kacisi
+        # XSS escaping
         r3 = SearchResult(url="https://evil.test/?q=<script>alert(1)</script>", title="<script>alert(1)</script>", engine="brave")
         self.store.upsert_result(self.scan_id, self.qids[1], r3)
         html2 = render_html(build_report_data(self.store, self.scan_id))

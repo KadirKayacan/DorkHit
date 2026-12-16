@@ -93,7 +93,7 @@ class SubdomainHelpersTests(unittest.TestCase):
         self.assertEqual(len(words), len(set(words)))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "words.txt"
-            path.write_text("# yorum\nwww\nAPI\napi\ncdn.example.com\n\n", encoding="utf-8")
+            path.write_text("# comment\nwww\nAPI\napi\ncdn.example.com\n\n", encoding="utf-8")
             self.assertEqual(subs.load_wordlist(path), ["www", "api", "cdn.example.com"])
 
     def test_takeover_hint(self):
@@ -203,35 +203,6 @@ class SubdomainHelpersTests(unittest.TestCase):
             hits, note = subs.src_subdomain_center("example.com", 5)
         self.assertEqual(note, "")
         self.assertEqual(sorted(h[0] for h in hits), ["a.example.com", "wild.example.com", "www.example.com"])
-
-    def test_new_free_source_commoncrawl(self):
-        collections = [{"id": "CC-MAIN-2026-47", "api": "https://index.commoncrawl.org/CC-MAIN-2026-47-index"},
-                       {"id": "CC-MAIN-2026-43", "api": "https://index.commoncrawl.org/CC-MAIN-2026-43-index"}]
-        calls = []
-
-        class Resp:
-            def __init__(self, status, payload=None, text=""):
-                self.status_code = status
-                self._payload = payload
-                self.text = text
-            def json(self):
-                return self._payload
-
-        def fake_get(url, params=None, **kwargs):
-            calls.append(url)
-            if "collinfo" in url:
-                return Resp(200, payload=[{"id": c["id"], "cdx-api": c["api"]} for c in collections])
-            if "2026-47" in url:
-                return Resp(504, text="<html>504</html>")
-            return Resp(200, text='{"url": "https://www.example.com/a"}\n{"url": "https://api.example.com/b"}\n{"url": "https://other.org/x"}\n')
-
-        subs._CC_CACHE["collections"] = []
-        subs._CC_CACHE["ts"] = 0.0
-        with mock.patch.object(subs, "_get", side_effect=fake_get):
-            hits, note = subs.src_commoncrawl("example.com", 5)
-        self.assertEqual(note, "")
-        self.assertEqual(sorted(h[0] for h in hits), ["api.example.com", "www.example.com"])
-        self.assertTrue(any("2026-43" in c for c in calls))
 
     def test_keyed_sources(self):
         class Resp:

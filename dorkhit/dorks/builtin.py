@@ -42,7 +42,7 @@ def D(
 # 1) Directory Listings
 # ---------------------------------------------------------------------------
 CAT = "Directory Listings"
-D("Directory listing - parent directory", 'intitle:"index of" "parent directory"', CAT, "site", ("listing",), "medium", quick=True)
+D("Directory listing - parent directory", 'intitle:"index of" "parent directory"', CAT, "site", ("listing",), "medium")
 for term, sev in [
     ("backup", "high"), ("backups", "high"), ("old", "low"), ("new", "low"),
     ("db", "high"), ("database", "high"), ("sql", "high"), ("dump", "high"),
@@ -87,7 +87,7 @@ add = D  # shorthand
 # ---------------------------------------------------------------------------
 CAT = "Configuration & Secrets"
 D("Environment files (.env)", "ext:env | ext:env.local | inurl:.env | inurl:.env.production | inurl:.env.backup", CAT, "site", ("config", "secret", "env"), "critical", quick=True)
-D("General configuration files", "ext:xml | ext:conf | ext:cnf | ext:reg | ext:inf | ext:rdp | ext:cfg | ext:txt | ext:ora | ext:ini", CAT, "site", ("config",), "medium", quick=True)
+D("General configuration files", "ext:xml | ext:conf | ext:cnf | ext:reg | ext:inf | ext:rdp | ext:cfg | ext:txt | ext:ora | ext:ini", CAT, "site", ("config",), "medium")
 D("YAML/TOML configurations", "ext:yml | ext:yaml | ext:toml | ext:properties | ext:prop", CAT, "site", ("config",), "medium")
 D("JSON configuration and key files", "ext:json inurl:config | ext:json inurl:credentials | ext:json inurl:service-account | ext:json inurl:firebase", CAT, "site", ("config", "secret"), "high")
 D(".git directory and config", 'inurl:"/.git" | inurl:".git/config" | inurl:".git/HEAD"', CAT, "inurl", ("config", "git", "secret"), "critical", quick=True)
@@ -105,20 +105,20 @@ D("Slack and webhook tokens", '"xoxb-" | "xoxp-" | "hooks.slack.com/services/"',
 D("GitHub tokens and keys", '"ghp_" | "github_pat_" | "gho_"', CAT, "global", ("secret", "token", "github"), "critical", profiles=("creds",))
 D("Stripe and payment keys", '"sk_live_" | "rk_live_" | "pk_live_"', CAT, "global", ("secret", "payment"), "critical", profiles=("creds",))
 D("Twilio, SendGrid and Mailgun keys", '"SG." intext:"sendgrid" | "AC" intext:"twilio" | "key-" intext:"mailgun"', CAT, "global", ("secret", "api"), "high")
-D("WP-Cron and WordPress configuration", 'inurl:wp-config.php | inurl:wp-config.bak | inurl:wp-config.txt | inurl:wp-config.php~', CAT, "inurl", ("config", "wordpress", "secret"), "high")
-D("Container and orchestration secret files", 'inurl:.docker/config.json | inurl:docker-compose.yml | inurl:docker-compose.yaml | inurl:kubeconfig | inurl:.kube/config', CAT, "site", ("config", "docker", "secret"), "high")
+D("WP-Cron and WordPress configuration", 'inurl:wp-config.php | inurl:wp-config.bak | inurl:wp-config.txt | inurl:wp-config.php~', CAT, "inurl", ("config", "wordpress", "secret"), "high", quick=True)
+D("Container and orchestration secret files", 'inurl:.docker/config.json | inurl:docker-compose.yml | inurl:docker-compose.yaml | inurl:kubeconfig | inurl:.kube/config', CAT, "site", ("config", "docker", "secret"), "high", quick=True)
 D("PHP info and settings files", 'inurl:php.ini | inurl:phpinfo.php | ext:ini intext:display_errors', CAT, "site", ("config", "php"), "medium")
 D("Possible password and secret files", 'inurl:passwd.txt | inurl:password.txt | inurl:secrets.txt | inurl:credentials.txt | inurl:secret.txt | inurl:htpasswd', CAT, "inurl", ("secret", "creds"), "high")
 D("Apache/nginx user files", 'inurl:.htpasswd | inurl:.htaccess | inurl:auth.conf | inurl:basic_auth', CAT, "site", ("config", "secret"), "medium")
 D("Terraform and infrastructure state files", 'ext:tfstate | inurl:terraform.tfstate | inurl:terraform.tfvars | inurl:cloudformation.yaml', CAT, "site", ("config", "cloud", "secret"), "high")
 D("CI/CD variable files", 'inurl:.gitlab-ci.yml | inurl:Jenkinsfile | inurl:.travis.yml | inurl:.circleci/config.yml | inurl:.github/workflows', CAT, "site", ("config", "devops"), "medium")
-D("Application settings files", 'inurl:settings.py | inurl:settings.json | inurl:application.properties | inurl:application.yml | inurl:appsettings.json | inurl:web.config', CAT, "site", ("config",), "medium")
+D("Application settings files", 'inurl:settings.py | inurl:settings.json | inurl:application.properties | inurl:application.yml | inurl:appsettings.json | inurl:web.config', CAT, "site", ("config",), "medium", quick=True)
 
 # ---------------------------------------------------------------------------
 # 4) Credentials
 # ---------------------------------------------------------------------------
 CAT = "Credentials"
-D("Files containing passwords", 'intext:"password" (ext:txt | ext:log | ext:csv | ext:xls | ext:xlsx | ext:doc | ext:docx | ext:pdf)', CAT, "site", ("creds", "secret"), "critical", quick=True)
+D("Files containing passwords", 'intext:"password" (ext:txt | ext:log | ext:csv | ext:xls | ext:xlsx | ext:doc | ext:docx | ext:pdf)', CAT, "site", ("creds", "secret"), "critical")
 D("Text files with passwords/keys", 'intext:"password =" | intext:"password:" | intext:"passwd:" | intext:"pwd=" ext:log | ext:txt | ext:ini | ext:conf', CAT, "site", ("creds",), "high")
 D("Username lists", 'ext:txt inurl:users | ext:csv inurl:users | ext:txt inurl:usernames | ext:txt inurl:emails', CAT, "site", ("creds", "osint"), "high")
 D("Password lists", 'ext:txt inurl:passwords | ext:txt inurl:passlist | ext:txt inurl:wordlist | ext:txt inurl:rockyou', CAT, "site", ("creds",), "high")
@@ -139,10 +139,10 @@ D("FTP credentials", 'intext:"ftp://" intext:"@" | intext:"ftp_user" | intext:"f
 # 5) Databases & Logs
 # ---------------------------------------------------------------------------
 CAT = "Databases & Logs"
-D("Log files", "ext:log", CAT, "site", ("logs",), "medium")
+D("Log files", "ext:log", CAT, "site", ("logs",), "medium", quick=True)
 D("Access and error logs", 'inurl:access.log | inurl:error.log | inurl:debug.log | inurl:app.log | inurl:server.log', CAT, "inurl", ("logs",), "high")
 D("Log file contents", '"PHP Warning" | "PHP Fatal error" | "Stack trace" | "Traceback (most recent call last)" ext:log', CAT, "site", ("logs", "errors"), "medium")
-D("SQL error messages", 'intext:"sql syntax near" | intext:"syntax error has occurred" | intext:"incorrect syntax near" | intext:"unexpected end of SQL command" | intext:"Warning: mysql_connect()" | intext:"Warning: mysql_query()" | intext:"Warning: pg_connect()"', CAT, "site", ("errors", "sqli"), "high", quick=True)
+D("SQL error messages", 'intext:"sql syntax near" | intext:"syntax error has occurred" | intext:"incorrect syntax near" | intext:"unexpected end of SQL command" | intext:"Warning: mysql_connect()" | intext:"Warning: mysql_query()" | intext:"Warning: pg_connect()"', CAT, "site", ("errors", "sqli"), "high")
 D("MySQL error messages", 'intext:"You have an error in your SQL syntax" | intext:"mysql_fetch_array()" | intext:"mysql_num_rows()" | intext:"supplied argument is not a valid MySQL"', CAT, "site", ("errors", "sqli"), "medium")
 D("PostgreSQL and MSSQL errors", 'intext:"PostgreSQL query failed" | intext:"pg_query()" | intext:"Microsoft OLE DB Provider for SQL Server" | intext:"Unclosed quotation mark after the character string"', CAT, "site", ("errors", "sqli"), "medium")
 D("Oracle error messages", 'intext:"ORA-00933" | intext:"ORA-01756" | intext:"ORA-00921" | intext:"ORA-06512"', CAT, "site", ("errors", "sqli"), "medium")
@@ -162,7 +162,7 @@ D("Debug and stack traces", 'intext:"Fatal error" | intext:"Uncaught exception" 
 CAT = "Documents"
 D("Office and document files", "ext:doc | ext:docx | ext:xls | ext:xlsx | ext:ppt | ext:pptx | ext:pdf | ext:odt | ext:rtf | ext:csv", CAT, "site", ("docs",), "medium")
 D("PDF documents", "filetype:pdf", CAT, "site", ("docs",), "low")
-D("Documents marked confidential", '"not for distribution" | "confidential" | "employee only" | "proprietary" | "top secret" | "classified" | "trade secret" | "internal use only" | "gizli" | "ozeldir"', CAT, "site", ("docs", "secret"), "high", quick=True)
+D("Documents marked confidential", '"not for distribution" | "confidential" | "employee only" | "proprietary" | "top secret" | "classified" | "trade secret" | "internal use only" | "gizli" | "ozeldir"', CAT, "site", ("docs", "secret"), "high")
 D("Confidential documents by extension", '"confidential" | "gizli" | "internal use only" | "not for distribution" (filetype:pdf | filetype:doc | filetype:docx | filetype:xls | filetype:xlsx)', CAT, "site", ("docs", "secret"), "high")
 D("Invoices, contracts and proposals", '("fatura" | "sozlesme" | "teklif" | "invoice" | "contract" | "proposal") (ext:pdf | ext:doc | ext:docx | ext:xls | ext:xlsx)', CAT, "site", ("docs", "osint"), "low")
 D("CVs and job applications", '("ozgecmis" | "resume" | "curriculum vitae" | "CV") (ext:pdf | ext:doc | ext:docx)', CAT, "site", ("docs", "osint"), "low")
@@ -176,9 +176,9 @@ D("Backed-up documents", "ext:pdf.bak | ext:doc.bak | ext:xls.bak | ext:pdf~ | e
 # 7) Login & Admin Panels
 # ---------------------------------------------------------------------------
 CAT = "Login & Admin Panels"
-D("Login pages", 'inurl:login | inurl:signin | intitle:Login | intitle:"Sign in" | inurl:auth', CAT, "site", ("admin", "login"), "medium")
-D("Admin logins", 'inurl:admin | inurl:adminlogin | inurl:administrator | intitle:Admin | inurl:admin.php', CAT, "site", ("admin", "login"), "medium")
-D("Admin panels", 'intitle:admin | intitle:"Admin Panel" | intitle:"Control Panel" | intitle:"Yonetim Paneli" | intitle:"Dashboard" inurl:admin', CAT, "site", ("admin",), "high", quick=True)
+D("Login pages", 'inurl:login | inurl:signin | intitle:Login | intitle:"Sign in" | inurl:auth', CAT, "site", ("admin", "login"), "medium", quick=True)
+D("Admin logins", 'inurl:admin | inurl:adminlogin | inurl:administrator | intitle:Admin | inurl:admin.php', CAT, "site", ("admin", "login"), "medium", quick=True)
+D("Admin panels", 'intitle:admin | intitle:"Admin Panel" | intitle:"Control Panel" | intitle:"Yonetim Paneli" | intitle:"Dashboard" inurl:admin', CAT, "site", ("admin",), "high")
 D("User portals", 'inurl:portal | inurl:userportal | inurl:memberlogin | inurl:loginpanel | inurl:cpanel | inurl:webmail', CAT, "site", ("admin", "login"), "low")
 D("Forgot password pages", 'inurl:forgot | inurl:forgot-password | inurl:password-reset | intitle:"Forgot Password" | intitle:"Sifremi Unuttum"', CAT, "site", ("auth", "login"), "low")
 D("Registration pages", 'inurl:signup | inurl:register | intitle:Signup | intitle:"Register" | inurl:kayit', CAT, "site", ("auth",), "low")
@@ -193,8 +193,8 @@ D("Router and device interfaces", 'intitle:"RouterOS" | intitle:"MikroTik" | int
 D("Camera and NVR interfaces", 'intitle:"Network Camera" | intitle:"Hikvision" | intitle:"Dahua" | intitle:"Live View" | inurl:view/index.shtml', CAT, "global", ("admin", "iot", "camera"), "high", profiles=("admin",))
 D("Printer and scanner interfaces", 'intitle:"HP LaserJet" | intitle:"Web Image Monitor" | intitle:"Printer" inurl:hp/device | inurl:ipp', CAT, "global", ("admin", "iot"), "low", profiles=("admin",))
 D("Tomcat and app server manager", 'intitle:"Tomcat Manager" | inurl:/manager/html | intitle:"JBoss" | inurl:jmx-console | intitle:"WebLogic"', CAT, "global", ("admin", "server"), "high", profiles=("admin",))
-D("Spring Boot actuator", 'inurl:/actuator | inurl:/actuator/env | inurl:/actuator/heapdump | inurl:/actuator/mappings', CAT, "site", ("admin", "api", "devops"), "high")
-D("Swagger and API documentation", 'intitle:"Swagger UI" | inurl:swagger-ui.html | inurl:/swagger/index.html | inurl:/api-docs | inurl:/v2/api-docs | inurl:/openapi.json', CAT, "site", ("admin", "api"), "medium", quick=True)
+D("Spring Boot actuator", 'inurl:/actuator | inurl:/actuator/env | inurl:/actuator/heapdump | inurl:/actuator/mappings', CAT, "site", ("admin", "api", "devops"), "high", quick=True)
+D("Swagger and API documentation", 'intitle:"Swagger UI" | inurl:swagger-ui.html | inurl:/swagger/index.html | inurl:/api-docs | inurl:/v2/api-docs | inurl:/openapi.json', CAT, "site", ("admin", "api"), "medium")
 D("GraphQL interfaces", 'inurl:graphql | inurl:graphiql | inurl:playground | intitle:"GraphiQL"', CAT, "site", ("api",), "medium")
 D("Redmine, Trac and project panels", 'intitle:"Redmine" | intitle:"Trac" | inurl:/projects | intitle:"MantisBT"', CAT, "global", ("admin", "devops"), "low", profiles=("admin",))
 D("Webmail and mail interfaces", 'intitle:"Roundcube Webmail" | intitle:"Webmail" | inurl:roundcube | inurl:squirrelmail | intitle:"Zimbra"', CAT, "global", ("admin", "mail"), "low", profiles=("admin",))
@@ -259,7 +259,7 @@ D("Kibana and Elasticsearch", 'intitle:"Kibana" | inurl:app/kibana | inurl:_plug
 D("Prometheus and metrics", 'intitle:"Prometheus Time Series Collection and Processing Server" | inurl:9090/graph | inurl:9090/targets | intext:"Prometheus" inurl:metrics', CAT, "site", ("devops",), "medium")
 D("Docker and Portainer", 'intitle:Portainer | inurl:portainer | intitle:"Docker" inurl:containers | inurl:2375/version | inurl:2375/containers/json', CAT, "site", ("devops", "docker"), "medium")
 D("Kubernetes panels and API", 'intitle:"Kubernetes Dashboard" | inurl:api/v1/namespaces | inurl:kubernetes | intext:"kubeconfig"', CAT, "site", ("devops", "k8s"), "medium")
-D("Swagger, OpenAPI and API docs", 'inurl:swagger | inurl:swagger-ui | inurl:api-docs | inurl:openapi.json | inurl:swagger.json | inurl:redoc', CAT, "site", ("api", "devops"), "medium")
+D("Swagger, OpenAPI and API docs", 'inurl:swagger | inurl:swagger-ui | inurl:api-docs | inurl:openapi.json | inurl:swagger.json | inurl:redoc', CAT, "site", ("api", "devops"), "medium", quick=True)
 D("GraphQL endpoints", 'inurl:graphql | inurl:graphiql | inurl:__graphql | inurl:altair', CAT, "site", ("api",), "medium")
 D("Traefik dashboard", 'intitle:traefik inurl:8080/dashboard | intitle:"Traefik" inurl:dashboard', CAT, "site", ("devops",), "low")
 D("SonarQube, Nexus and Artifactory", 'intitle:"SonarQube" | intitle:"Nexus Repository Manager" | intitle:"JFrog" | inurl:/artifactory/', CAT, "global", ("devops", "admin"), "low", profiles=("devops",))
@@ -325,7 +325,7 @@ D("WSDL and SOAP services", 'inurl:wsdl | inurl:asmx?wsdl | inurl:svc?wsdl | inu
 D("API and developer endpoints", 'inurl:/api/ | inurl:/v1/ | inurl:/v2/ | inurl:apikey | inurl:api-key | inurl:token', CAT, "site", ("bugbounty", "api"), "medium")
 D("WebSocket and config endpoints", 'inurl:socket.io | inurl:/ws | inurl:websocket | inurl:graphql', CAT, "site", ("bugbounty", "api"), "low")
 D("CORS and crossdomain configuration", 'inurl:crossdomain.xml | inurl:clientaccesspolicy.xml | intext:"Access-Control-Allow-Origin"', CAT, "site", ("bugbounty", "config"), "low")
-D("Robots, sitemap and security files", 'inurl:robots.txt | inurl:sitemap.xml | inurl:.well-known/security.txt | inurl:humans.txt', CAT, "site", ("bugbounty", "info"), "low")
+D("Robots, sitemap and security files", 'inurl:robots.txt | inurl:sitemap.xml | inurl:.well-known/security.txt | inurl:humans.txt', CAT, "site", ("bugbounty", "info"), "low", quick=True)
 D("Source code and comment traces", 'intext:"TODO" | intext:"FIXME" | intext:"password" (ext:js | ext:map | ext:bak | ext:txt)', CAT, "site", ("bugbounty", "source"), "low")
 D("PHP info and test files", 'inurl:phpinfo.php | inurl:test.php | inurl:info.php | inurl:debug.php | inurl:adminer.php', CAT, "site", ("bugbounty", "php"), "medium")
 D("SSRF and URL parameters", 'inurl:url= | inurl:uri= | inurl:link= | inurl:src= | inurl:dest= | inurl:redirect=', CAT, "site", ("bugbounty", "ssrf"), "low")
@@ -362,7 +362,7 @@ D("Target mobile app and API keys", '"{domain}" ("google-services.json" | "Googl
 # 16) Modern Web & JS Leaks
 # ---------------------------------------------------------------------------
 CAT = "Modern Web & JS Leaks"
-D("API keys in JS bundles", 'intext:"apiKey" | intext:"api_key" | intext:"API_KEY" | intext:"clientSecret" ext:js -site:github.com', CAT, "site", ("secret", "js", "api"), "high", quick=True)
+D("API keys in JS bundles", 'intext:"apiKey" | intext:"api_key" | intext:"API_KEY" | intext:"clientSecret" ext:js -site:github.com', CAT, "site", ("secret", "js", "api"), "high")
 D("Secrets in JS bundles", 'intext:"secret" | intext:"token" | intext:"password" inurl:main.js | inurl:app.js | inurl:bundle.js', CAT, "site", ("secret", "js"), "high")
 D("Source maps (.map)", "ext:map inurl:static/js | inurl:assets/js | inurl:dist | inurl:js", CAT, "site", ("js", "source"), "medium")
 D("Next.js data and environment traces", 'intext:"__NEXT_DATA__" | intext:"NEXT_PUBLIC_" | inurl:_next/static', CAT, "site", ("js", "nextjs"), "medium")
@@ -423,7 +423,7 @@ D("Build and deployment logs", 'inurl:build.log | inurl:deploy.log | inurl:ci.lo
 CAT = "Cloud & SaaS (AWS/Azure/GCP)"
 D("AWS presigned URLs", 'intext:"X-Amz-Signature" | intext:"X-Amz-Credential" | intext:"X-Amz-Security-Token" | inurl:X-Amz-Algorithm', CAT, "site", ("cloud", "aws", "secret"), "high")
 D("Azure SAS tokens", 'intext:"sv=" intext:"sig=" intext:"blob.core.windows.net" | intext:"SharedAccessSignature" | intext:"AccountKey="', CAT, "site", ("cloud", "azure", "secret"), "high")
-D("GCP service account JSON", 'intext:"service_account" intext:"private_key_id" | intext:"client_email" intext:"project_id"', CAT, "site", ("cloud", "gcp", "secret"), "high", quick=True)
+D("GCP service account JSON", 'intext:"service_account" intext:"private_key_id" | intext:"client_email" intext:"project_id"', CAT, "site", ("cloud", "gcp", "secret"), "high")
 D("AWS credential and role files", 'inurl:.aws/credentials | inurl:.aws/config | intext:"AWS_SESSION_TOKEN" | intext:"AWS_SECRET_ACCESS_KEY"', CAT, "site", ("cloud", "aws", "creds"), "critical")
 D("Azure and Microsoft 365 configuration", 'inurl:azuredeploy.parameters.json | intext:"AZURE_CLIENT_SECRET" | intext:"azure_storage_connectionstring" | intext:"DefaultEndpointsProtocol=https"', CAT, "site", ("cloud", "azure", "config"), "high")
 D("GCP and Firebase project configuration", 'inurl:app.yaml | inurl:firebase.json | inurl:.firebaserc | intext:"firebaseio.com" | intext:"storage.googleapis.com"', CAT, "site", ("cloud", "gcp", "config"), "medium")
@@ -502,7 +502,7 @@ D("Source code and compiled files", "ext:jsp.bak | ext:php.bak | ext:asp.bak | e
 D("Compressed source and backup archives", 'ext:tar | ext:tar.gz | ext:tgz | ext:zip | ext:rar | ext:7z inurl:backup | inurl:src | inurl:source | inurl:release', CAT, "site", ("backup", "source"), "medium")
 D("File metadata and configuration leftovers", "ext:lock | ext:sum | ext:mod | ext:log | ext:cache | ext:pid | ext:sock", CAT, "site", ("meta", "info"), "low")
 D("Open directory listing (by extension)", 'intitle:"index of" (ext:pdf | ext:doc | ext:docx | ext:xls | ext:xlsx | ext:zip | ext:sql | ext:log)', CAT, "site", ("listing", "docs"), "medium")
-D("Hidden and dot files", 'inurl:".env" | inurl:".git" | inurl:".svn" | inurl:".hg" | inurl:".DS_Store" | inurl:".htpasswd" | inurl:".htaccess"', CAT, "site", ("config", "meta", "secret"), "high")
+D("Hidden and dot files", 'inurl:".env" | inurl:".git" | inurl:".svn" | inurl:".hg" | inurl:".DS_Store" | inurl:".htpasswd" | inurl:".htaccess"', CAT, "site", ("config", "meta", "secret"), "high", quick=True)
 
 # Category -> profile hints (used to derive profiles)
 CATEGORY_PROFILE_HINTS = {

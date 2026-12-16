@@ -1,7 +1,7 @@
 import unittest
 
 from dorkhit.query import (
-    apply_scope, extract_query_info, relax_variants, search_url, template_substitute, validate_query,
+    apply_scope, extract_query_info, search_url, template_substitute, validate_query,
 )
 
 
@@ -76,22 +76,7 @@ class QueryInfoTests(unittest.TestCase):
         self.assertEqual(apply_scope('"{domain}" secret', "example.com", "global"), '"example.com" secret')
 
 
-class ExpansionTests(unittest.TestCase):
-    def test_relax_variants_progressive(self):
-        q = 'site:example.com filetype:env inurl:config "db_password" after:2024-01-01'
-        variants = relax_variants(q, max_variants=3)
-        self.assertTrue(variants)
-        self.assertNotIn(q, variants)
-        self.assertEqual(len(variants), len(set(variants)))
-        # The first variant must drop the date filter; soft operators become plain words
-        self.assertNotIn("after:", variants[0])
-        self.assertNotIn("inurl:", variants[0])
-        # The last variant must drop site:
-        self.assertTrue(any("site:" not in v for v in variants))
-
-    def test_relax_no_variants_for_simple_keyword(self):
-        self.assertEqual(relax_variants("example.com", max_variants=2), [])
-
+class SearchUrlTests(unittest.TestCase):
     def test_search_url(self):
         self.assertIn("google.com/search?q=site%3Aexample.com", search_url("site:example.com", "google"))
         self.assertIn("duckduckgo.com", search_url("x", "duckduckgo"))

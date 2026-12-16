@@ -44,7 +44,11 @@ class CliTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)   # removed
         res = run_cli(["search", "--help"], self.ws)
         self.assertEqual(res.returncode, 0)
-        self.assertIn("--deep", res.stdout)
+        self.assertIn("--no-verify", res.stdout)
+        res = run_cli(["scan", "--help"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        for old in ("--deep", "--engine", "--smart", "--no-archive-fallback", "--stream-jsonl"):
+            self.assertNotIn(old, res.stdout)
 
     def test_scan_dry_run_and_footer(self):
         res = run_cli(["scan", "-t", "https://www.Example.com/path", "--profile", "quick", "--dry-run", "--show", "5"],
@@ -76,13 +80,19 @@ class CliTests(unittest.TestCase):
         out_file = Path(self.tmp.name) / "export.txt"
         res = run_cli(["dorks", "export", "--profile", "quick", "-o", str(out_file)], self.ws)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("site:", out_file.read_text(encoding="utf-8"))
+        exported = out_file.read_text(encoding="utf-8")
+        self.assertIn("ext:", exported)
+        self.assertIn("inurl:", exported)
 
     def test_config_set_get_path(self):
+        res = run_cli(["config", "set", "general.timeout=25"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = run_cli(["config", "get", "general.timeout"], self.ws)
+        self.assertEqual(res.stdout.strip(), "25")
         res = run_cli(["config", "set", "general.engine=duckduckgo"], self.ws)
         self.assertEqual(res.returncode, 0, res.stderr)
-        res = run_cli(["config", "get", "general.engine"], self.ws)
-        self.assertEqual(res.stdout.strip(), "duckduckgo")
+        res = run_cli(["config", "show", "--json"], self.ws)
+        self.assertNotIn("engine", json.loads(res.stdout)["general"])
         res = run_cli(["config", "path", "--json"], self.ws)
         payload = json.loads(res.stdout)
         self.assertTrue(payload["config"].startswith(str(self.ws)))
@@ -102,6 +112,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["info"]["workspace"], str(self.ws.resolve()))
         self.assertEqual(payload["info"]["developer"], "@kadirkayacan")
         self.assertFalse(payload["internet"]["ok"])
+        self.assertFalse(payload["keys"]["google_cse"])
+        self.assertIn("urlscan", payload["discovery"])
 
     def test_results_history_and_report_from_saved_scan(self):
         code = f"""
@@ -130,7 +142,7 @@ print(sid)
         res = run_cli(["results", "last", "--urls-only"], self.ws)
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout.strip(), "https://example.com/.env")
-        res = run_cli(["results", "last", "--engine", "wayback", "--json"], self.ws)
+        res = run_cli(["results", "last", "--source", "wayback", "--json"], self.ws)
         self.assertEqual(json.loads(res.stdout)["count"], 1)
         res = run_cli(["results", "last", "--snippets"], self.ws)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -180,6 +192,12 @@ print(sid)
         self.assertEqual(len(payload), 3)
         self.assertEqual([p["target"] for p in payload], ["example.com", "www.example.com", "api.example.com"])
 
+    def test_global_search_without_keys_explains_requirement(self):
+        res = run_cli(["search", 'intitle:"index of" "parent directory"'], self.ws)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Google CSE keys", res.stdout)
+        self.assertIn("site:example.com", res.stdout)
+
     def test_recon_help(self):
         res = run_cli(["recon", "--help"], self.ws)
         self.assertEqual(res.returncode, 0)
@@ -191,16 +209,16 @@ print(sid)
     def test_legacy_config_is_migrated(self):
         self.ws.mkdir(parents=True, exist_ok=True)
         (self.ws / "config.toml").write_text(
-            '[general]\nengine = "quality"\nquality_top_n = 4\n'
+            '[general]\nengine = "quality"\nquality_top_n = 4\nverify = false\ndelay = 1.5\n'
             'multi_engines = ["startpage", "wiby", "duckduckgo"]\n[keys]\nshodan_api_key = "old"\n',
             encoding="utf-8",
         )
-        res = run_cli(["config", "get", "general.engine"], self.ws)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(res.stdout.strip(), "auto")
         res = run_cli(["config", "show", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
         payload = json.loads(res.stdout)
-        self.assertEqual(payload["general"]["multi_engines"], ["duckduckgo"])
+        for removed in ("engine", "quality_top_n", "multi_engines", "delay"):
+            self.assertNotIn(removed, payload["general"])
+        self.assertFalse(payload["general"]["verify"])
         self.assertNotIn("shodan_api_key", payload["keys"])
         res = run_cli(["scan", "example.com", "--dry-run", "--limit-queries", "2", "--silent"], self.ws)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -212,7 +230,7 @@ from dorkhit.config import load_config
 from dorkhit.storage import Storage
 cfg = load_config({str(self.ws)!r})
 store = Storage(cfg.db_path)
-sid = store.create_scan('target', 'example.com', 'quick', {{}}, total_queries=0)
+sid = store.create_scan('search', '', '', {{}}, total_queries=0)
 store.update_scan(sid, status='interrupted')
 store.close()
 """

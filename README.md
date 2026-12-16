@@ -1,18 +1,33 @@
 # DorkHit
 
-**Google dorking and OSINT scanner — simple, focused, and self-contained.**
+**Target dorking and exposure discovery — no search-engine scraping, no API key required.**
 
-Developer: **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `1.5.0` · MIT License
+Developer: **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `2.0.0` · MIT License
 
-DorkHit runs Google dorks against a target domain or as free-form queries, using a fallback chain of seven search engines and automatic archive/index fallback when search engines are blocked. It includes a curated dork catalog + GHDB, subdomain/host recon, evidence-based result validation, CVE lookup (NVD/KEV/EPSS), SQLite history and HTML/JSON/CSV reports.
+DorkHit researches a target on your behalf: it builds a URL inventory from public indexes and the target's own robots.txt, sitemaps and homepage, evaluates dork expressions locally against that inventory, verifies matched URLs over HTTP and classifies them with evidence-based verdicts. Optional Google Programmable Search (CSE) keys add global web search and broaden target scans.
 
-Every human-readable output ends with `DorkHit v1.5.0 · developed by @kadirkayacan`.
+Every human-readable output ends with `DorkHit v2.0.0 · developed by @kadirkayacan`.
+
+---
+
+## Why this design
+
+Scraping Google, DuckDuckGo, Bing, Brave or SearXNG from scripts is unreliable: data-center and shared IPs are constantly blocked, rate-limited, captcha-walled or served poisoned results. DorkHit 2.0 removes those scrapers instead of showing endless `blocked` / `rate limited` errors.
+
+What actually works reliably without keys is **target research**:
+
+- **URLScan.io index** — recent public scans of the target, plus targeted filename queries derived from each dork (`inurl:login`, `ext:env`, ...).
+- **Wayback Machine CDX** — archived URLs of the target (up to 2,000 unique URLs per scan).
+- **Live target discovery** — `robots.txt`, sitemap indexes and URL sets (gzip supported), homepage title and internal links.
+- **Local dork matching** — the discovered URL inventory is matched against the dork queries using site, ext/filetype, inurl, intitle, intext, inanchor, before/after, phrases, negation, implicit AND, `|` OR and parentheses.
+- **Verification (on by default)** — matched URLs are fetched once (read-only, first 64 KB) and classified as `CONFIRMED`, `PROBABLE`, `INFO`, `NOT CONFIRMED` or `ERROR`.
+- **Optional Google CSE** — add `GOOGLE_API_KEY` + `GOOGLE_CX` to enable global web search and live search results alongside target discovery.
 
 ---
 
 ## Installation
 
-Requires Python 3.11+. Runtime dependencies: `requests`, `rich`.
+Requires Python 3.11+ and only `requests` + `rich`.
 
 ```bash
 cd /opt/DorkHit
@@ -22,45 +37,43 @@ ln -sf /opt/DorkHit/bin/dorkhit ~/.local/bin/dorkhit   # `dorkhit` works from an
 # or: pip install -e .
 ```
 
-Optional: `pip install playwright && playwright install chromium` (real browser for Google JS walls), `pip install curl_cffi` (TLS impersonation), `pip install PySocks` (SOCKS proxies).
-
 ---
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `scan <target>` | Target scan with the built-in dork catalog. Default profile `quick` (14 dorks). Supports multiple targets, `--target-file`, `--verify`, `--deep`. |
-| `search <query>` | Run one or more dork queries directly (`-q` or positional, stdin accepted). |
-| `recon <domain>` | Subdomain discovery (8 passive sources + optional brute-force), DoH DNS, live HTTP probing, technology fingerprint, TLS certificate summary. |
-| `cve <CVE-ID>` | Verify CVE IDs against NVD, CISA KEV and EPSS. `--scan last` checks CVEs mentioned in a stored scan. |
-| `results [scan]` | With no argument: list scan history. With a scan: filter results (`--engine`, `--domain`, `--status`, `--verdict`, `--snippets`, `--urls-only`). |
+| `scan <target>` | Target scan. Discovers URLs for the target, matches the built-in dork catalog locally, verifies matches and writes reports. Default profile: `quick` (15 URL-focused dorks). |
+| `search <query>` | Run dork queries. Queries with `site:example.com` use keyless target discovery; global queries use Google CSE when configured. |
+| `recon <domain>` | Subdomain discovery (passive sources + optional brute force), DoH DNS, live HTTP probing, tech fingerprint, TLS and security-header summary. |
+| `cve <CVE-ID>` | Verify CVE IDs against NVD, CISA KEV and EPSS. `--scan last` checks CVEs mentioned in stored results. |
+| `results [scan]` | With no argument: scan history. With a scan: filter results (`--source`, `--domain`, `--status`, `--verdict`, `--source-kind`, `--snippets`, `--urls-only`). |
 | `report [scan]` | Export a stored scan (`html`, `json`, `jsonl`, `csv`, `md`, `txt`); `--open` opens the HTML report. |
 | `dorks` | `list`, `stats`, `show <ID>`, `update` (download 7,944+ GHDB dorks), `export`. |
 | `config` | `show`, `set section.key=value`, `get`, `path`, `init`. |
-| `doctor` | Dependency, API key, internet and engine health check. |
-
-`dorkhit` with no arguments prints concise help (no menu clutter).
+| `doctor` | Dependency, API key, internet and source overview. |
 
 ### Examples
 
 ```bash
-# Target scan
+# Target scans (keyless)
 dorkhit scan example.com
-dorkhit scan example.com --profile bugbounty --verify --deep
-dorkhit scan example.com --profile quick --dry-run          # show queries only
-dorkhit scan example.com --profile quick --limit-queries 5 --verify
+dorkhit scan owasp.org --profile full --show 40
+dorkhit scan example.com --no-verify                    # skip HTTP verification
+dorkhit scan example.com --profile quick --dry-run      # show generated queries only
+dorkhit scan example.com --limit 10 --show 25 --snippets
 dorkhit scan -t example.com -t example.org --workers 4
-dorkhit scan --target-file recon.json --profile quick       # scan hosts from recon JSON
+dorkhit scan --target-file recon.json --profile quick   # scan hosts from recon JSON
+dorkhit scan --resume last                              # resume an interrupted scan
 
-# Single / multiple dork queries
-dorkhit search 'site:example.com ext:env'
-dorkhit search -q 'intitle:"index of" "parent directory"' --deep --verify
-dorkhit search -e multi 'site:example.com ext:log'
+# Dork queries
+dorkhit search 'site:example.com inurl:login'           # keyless target discovery
+dorkhit search 'site:example.com ext:env | ext:sql'
+dorkhit search 'intitle:"index of" "parent directory"'  # global: requires Google CSE keys
 
 # Recon
 dorkhit recon example.com --brute
-dorkhit recon example.com --no-live --sources certspotter,rapiddns,urlscan,subdomaincenter,commoncrawl
+dorkhit recon example.com --no-live --sources certspotter,rapiddns,urlscan,subdomaincenter
 
 # CVE lookup
 dorkhit cve CVE-2024-3400
@@ -69,40 +82,43 @@ dorkhit cve --scan last
 # Results and reports
 dorkhit results
 dorkhit results last --verdict confirmed --snippets
+dorkhit results last --source wayback --urls-only
 dorkhit report last -f html --open
 
-# Catalog
+# Catalog and health check
 dorkhit dorks update
 dorkhit dorks list --profile quick --limit 20
+dorkhit doctor
 ```
 
-Scan options: `-e/--engine`, `--multi-engines`, `--exclude-domain`, `-p/--pages`, `--workers`, `--delay`, `--timeout`, `--proxy`, `-H/--header`, `--deep`, `--deep-sources`, `--no-archive-fallback`, `--smart`, `--verify`, `--verify-wayback`, `--no-fallback`, `--limit`, `--limit-queries`, `--shuffle`, `--resume`, `-o/--output-dir`, `--formats`, `--no-report`, `--stream-jsonl`, `--show`, `--snippets`, `-s/--silent`, `--json`.
+Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`, `-q/--extra-query`, `--exclude-domain`, `--limit`, `--limit-queries`, `--workers`, `--timeout`, `--verify/--no-verify`, `--resume`, `-o/--output-dir`, `--formats`, `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
 
 ---
 
-## How scanning works
+## How a scan works
 
-1. **Query generation** — catalog dorks are scoped to the target (`site:target`, `inurl:target`, or global placeholders `{domain}`, `{name}`) and validated.
-2. **Engine search** — default mode `auto` tries engines in order until one returns relevant results: DuckDuckGo → Bing → Brave → SearXNG → Mojeek → Yahoo (Google is included first only when CSE keys or Playwright are configured, otherwise use `-e google` explicitly). `-e multi` queries all configured engines in parallel and merges results. Blocked/rate-limited engines are put on cooldown; irrelevant/poisoned engine results are rejected by a site/filetype/keyword relevance filter.
-3. **Archive fallback** — when search engines return nothing for a target-scoped query, DorkHit automatically queries archive/index sources (Wayback CDX and URLScan when the query has URL-level filters) so a scan still produces evidence on networks where search engines are blocked. `--deep` runs Wayback, Common Crawl and URLScan for every query; disable automatic fallback with `--no-archive-fallback`.
-4. **Smart relaxation (`--smart`)** — if too few results, the query is relaxed in stages (drop dates/soft operators → drop filetype → drop site → unquote phrases → keywords only).
-5. **Verification (`--verify`)** — fetches each result (read-only GET, first 64 KB), records HTTP status, title, server, tech stack and an evidence-based verdict.
-6. **Storage & reports** — SQLite (`~/.dorkhit/dorkhit.db`), automatic reports in `~/.dorkhit/reports/scan-N/`, resume with `dorkhit scan --resume last` after Ctrl+C.
+1. **Query generation** — catalog dorks are scoped to the target (`site:target`, `inurl:target` or global placeholders `{domain}`, `{name}`), validated and deduplicated.
+2. **Inventory discovery** — three sources run in parallel:
+   - **URLScan** base scan index (`page.domain:target`) plus targeted `filename:` queries built from each dork's `inurl:`/`ext:` terms.
+   - **Wayback CDX** (`url=target/*`, 2,000 URL cap, status 200, collapsed by URL key).
+   - **Live target** — `robots.txt`, sitemap index and URL sitemaps (recursive, up to 5 sitemaps), homepage title and internal links.
+   All entries are scoped to the target domain (subdomains included) and merged by canonical URL.
+3. **Local dork matching** — every query is evaluated against the inventory with full operator semantics. Queries needing page content (`intext:` / page body) match archived titles/snippets or live discovery metadata; configure Google CSE for broader content search.
+4. **Optional Google CSE** — when `GOOGLE_API_KEY` + `GOOGLE_CX` are configured, each query is also sent to the Programmable Search JSON API and results are merged. Quota/forbidden errors disable CSE for the rest of the scan instead of repeating errors.
+5. **Verification** — `--verify` is on by default. Matched URLs are fetched concurrently (up to `verify_limit`, default 80) and classified with evidence; matched findings are shown in verdict order.
+6. **Storage and reports** — SQLite (`~/.dorkhit/dorkhit.db`) plus automatic reports in `~/.dorkhit/reports/scan-N/`.
 
-If every search engine is blocked by the network, the summary says so explicitly and reports the blocked engines instead of pretending the target is clean.
+A scan no longer depends on search-engine access: if Wayback is temporarily unavailable, URLScan + live discovery still run, and the summary reports the inventory per source clearly.
 
-### Engine access notes
-
-Google's direct search HTML is protected by a JS/captcha wall on most data-center IPs. For reliable Google results configure:
+### Optional Google CSE setup (global queries)
 
 ```bash
-dorkhit config set keys.google_api_key=YOUR_KEY     # free Programmable Search API
+dorkhit config set keys.google_api_key=YOUR_KEY
 dorkhit config set keys.google_cx=YOUR_CX
-# or install Playwright and enable:
-dorkhit config set general.google_playwright=true
+# or export GOOGLE_API_KEY / GOOGLE_CX
 ```
 
-Without these, DorkHit uses the other engines and archive fallback. `dorkhit doctor` shows which engines currently work.
+Without keys, target-scoped `scan` and `search 'site:domain ...'` work normally. Global `search` without a `site:` filter explains how to configure keys.
 
 ---
 
@@ -112,7 +128,7 @@ Without these, DorkHit uses the other engines and archive fallback. `dorkhit doc
 
 | Profile | Dorks | Focus |
 |---|---:|---|
-| `quick` (default) | 14 | High-signal exposure check |
+| `quick` (default) | 15 | URL-discoverable exposure surface: backups, SQL dumps, `.env`, `.git`, WordPress config, Docker/Kubernetes secrets, settings, logs, login/admin, WordPress, actuator, Swagger/API docs, robots/sitemap, dot files |
 | `bugbounty` | 264 | Web vulns, config, backups, admin panels, modern web |
 | `osint` | 138 | Social, docs, source code, cloud, OSINT |
 | `exposed` | 288 | Exposed files, directories, secrets, backups, cloud |
@@ -122,48 +138,46 @@ Without these, DorkHit uses the other engines and archive fallback. `dorkhit doc
 | `full` | 377 | Entire built-in catalog |
 | `ghdb` | 7,944+ | GHDB after `dorkhit dorks update` |
 
-Custom dork files (`--dork-file`): plain text lines (`# Category: Name`, optional `Title<TAB>Query`; `|` is the OR operator), JSON array or JSONL.
+Custom dork files (`--dork-file`): plain text lines (`# Category: Name`, optional `Title<TAB>Query`; `|` is OR), JSON array or JSONL.
 
 ---
 
 ## Validation and evidence
 
-`--verify` (optional for `scan`/`search`) classifies each fetched response and never prints secret values:
+`--verify` classifies each fetched response and never prints secret values:
 
 | Verdict | Meaning |
 |---|---|
 | `CONFIRMED` | Strong signature matches the expected exposure (`.env` with multiple `KEY=VALUE` lines, Git config, SQL dump, private key block, service-account JSON, directory listing, phpinfo, source map, accessible camera stream, etc.) |
-| `PROBABLE` | Type/behaviour matches but content proof is limited (accessible PDF, log file, camera interface page, token-like values) |
-| `INFO` | Reachable but not a vulnerability by itself (login page) |
-| `NOT CONFIRMED` | Soft-404/block page, error status, or expected signature missing for a sensitive file type |
+| `PROBABLE` | Type/behaviour matches but content proof is limited |
+| `INFO` | Reachable but not a vulnerability by itself (login page, robots.txt) |
+| `NOT CONFIRMED` | Soft-404/block page, error status, or expected signature missing |
 | `ERROR` | Request failed; no claim is made |
 
-Evidence lines describe what was observed (e.g. "3 environment variable assignments detected (values hidden)"). Filter results with `dorkhit results last --verdict confirmed`.
+Filter stored results with `dorkhit results last --verdict confirmed`.
 
 ---
 
 ## CVE verification
 
-CVE lookup is explicit (not attached automatically to scans):
+CVE lookup is explicit (never attached automatically to scans):
 
 ```bash
 dorkhit cve CVE-2024-3400
-dorkhit cve --scan last     # CVE IDs mentioned in result titles/snippets/URLs of a stored scan
+dorkhit cve --scan last
 ```
 
-Each CVE is checked against **NVD API 2.0** (record exists, CVSS score/severity, description), **CISA KEV** (known exploited in the wild) and **FIRST EPSS** (exploitation probability), cached 7 days in `~/.dorkhit/cache/cve_cache.json`. Labels: `NVD verified`, `NVD verified · KEV`, `NVD not found (invalid, reserved or rejected?)`, `NVD unverified (lookup failed)`, `invalid CVE ID`. Network failures never become "not found".
-
-Context is explicit: an advisory/database page (nvd.nist.gov, cve.org, exploit-db.com, vendor advisories, etc.) is labelled a **reference**; a mention on any other page is labelled a **non-advisory mention**. A CVE mention in a search result is not proof that a site is vulnerable.
+Each CVE is checked against **NVD API 2.0**, **CISA KEV** and **FIRST EPSS**, cached 7 days in `~/.dorkhit/cache/cve_cache.json`. Network failures never become "not found". A CVE mention in a result is not proof that a site is vulnerable.
 
 ---
 
 ## Recon and subdomains
 
-Passive sources run in parallel and fail independently: **certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl**. Derived: **dns-records** (NS/MX/CNAME/TXT SPF hosts), optional **bruteforce** (433-word built-in list or `--wordlist`, DoH with wildcard detection). Keyed sources when configured: **VirusTotal** (`VIRUSTOTAL_API_KEY`), **AlienVault OTX** (`OTX_API_KEY`).
+Passive sources run in parallel and fail independently: **certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center**. Derived: **dns-records** (NS/MX/CNAME/TXT SPF hosts), optional **bruteforce** (built-in wordlist or `--wordlist`, DoH with wildcard detection). Keyed sources when configured: **VirusTotal** (`VIRUSTOTAL_API_KEY`), **AlienVault OTX** (`OTX_API_KEY`).
 
-Active layer: **DNS-over-HTTPS** (Google + Cloudflare fallback) for apex A/AAAA/CNAME/MX/NS/TXT and host A/AAAA/CNAME; live HTTPS→HTTP probing with status, title, server and tech fingerprint; **TLS certificate summary** (issuer, subject, expiry days, SAN count); security-header presence.
+Active layer: **DNS-over-HTTPS** (Google + Cloudflare fallback) for apex A/AAAA/CNAME/MX/NS/TXT and host resolution; live HTTPS→HTTP probing with status, title, server and tech fingerprint; **TLS certificate summary**; security-header presence.
 
-Recon does **not** attach vulnerability/CVE lists to resolved IPs: shared hosting/CDN IPs produce misleading results when the host itself is unreachable or unrelated. Unreachable hosts stay in JSON `hosts` with their error and are never counted as live.
+Recon does not attach vulnerability/CVE lists to shared hosting/CDN IPs. Unreachable hosts stay in JSON `hosts` with their error and are never counted as live.
 
 JSON fields: `subdomains`, `subdomain_details` (`host`, `sources`, `ips`, `cnames`, `takeover_candidate`, `takeover_service`), `dns`, `wildcard`, `bruteforce`, `sources`, `hosts` (including `tech`, `tls`, `security_headers`).
 
@@ -171,29 +185,27 @@ JSON fields: `subdomains`, `subdomain_details` (`host`, `sources`, `ips`, `cname
 
 ## Output and reports
 
-- Single-line progress, compact summary, numbered result blocks that never wrap into each other, green/yellow/red validation badges.
-- Automatic reports in `~/.dorkhit/reports/scan-N/`: `scan-N-report.html` (self-contained dark UI with search, source, kind, HTTP and verdict filters; events; queries; developer credit), `scan-N-results.json`, `scan-N-results.csv` (verdict, evidence), `scan-N-summary.md`.
+- Single-line progress, compact summary, numbered result blocks.
+- Summary shows result count, matched-query count, verification verdicts, inventory size and source counts, and result sources.
+- Automatic reports in `~/.dorkhit/reports/scan-N/`: self-contained dark HTML report with filters and developer credit, `scan-N-results.json`, `scan-N-results.csv`, `scan-N-summary.md`.
 - `-s/--silent` prints only URLs; `--json` returns machine-readable output.
 - `dorkhit report last --formats all -o out/` adds JSONL and TXT.
 
 ---
 
-## Configuration and API keys
+## Configuration
 
-Config: `~/.dorkhit/config.toml` (`dorkhit config show` masks secrets). Environment variables override the file.
+Config: `~/.dorkhit/config.toml` (`dorkhit config show` masks secrets). Environment variables override the file. Legacy settings from older versions (engines, presets, deep-source flags, Shodan keys) are dropped automatically on load.
 
 | Variable | Purpose |
 |---|---|
 | `DORKHIT_HOME` | Workspace directory (default `~/.dorkhit`) |
-| `GOOGLE_API_KEY`, `GOOGLE_CX` | Google Programmable Search JSON API (free tier) |
-| `GITHUB_TOKEN` | GitHub code search (deep source) |
-| `VIRUSTOTAL_API_KEY`, `OTX_API_KEY` | Keyed subdomain sources |
+| `DORKHIT_TIMEOUT` | Network timeout override |
+| `GOOGLE_API_KEY`, `GOOGLE_CX` | Optional Google Programmable Search JSON API |
+| `VIRUSTOTAL_API_KEY`, `OTX_API_KEY` | Keyed subdomain sources for recon |
 | `NVD_API_KEY` | Higher NVD rate limit for CVE verification |
-| `DORKHIT_ENGINE`, `DORKHIT_PROXY`, `DORKHIT_DELAY`, `DORKHIT_TIMEOUT` | Quick overrides |
 
-Older config files with legacy settings (for example `engine = "quality"` or removed engines in `multi_engines`) are normalized automatically on load, so existing workspaces keep working.
-
-Main settings: `engine = "auto"`, `pages`, `delay`, `timeout`, `workers`, `proxy`, `deep`, `deep_sources`, `deep_limit`, `verify`, `smart`, `captcha_bridge`, `google_playwright`, `google_headless`, `google_use_cse`, `google_adsbot`, `google_curl_cffi`, `google_tld`, `searx_auto_discover`, `searx_max_instances`, `auto_report`, `engine_cooldown`, `deep_cooldown`, `multi_workers`, `multi_engines`, `headers`. See [`examples/config.toml`](examples/config.toml).
+Main settings: `general.timeout` (15), `general.workers` (3), `general.limit_per_query` (50), `general.verify` (true), `general.verify_limit` (80), `general.auto_report` (true), `general.insecure` (false), `output.report_formats`. See [`examples/config.toml`](examples/config.toml).
 
 ---
 
@@ -202,21 +214,21 @@ Main settings: `engine = "auto"`, `pages`, `delay`, `timeout`, `workers`, `proxy
 ```
 dorkhit/
 ├── cli.py          # 9 focused commands, clean output routing, developer footer
-├── ui.py           # numbered result blocks, summary, recon view, CVE panel, banner/footer
-├── config.py       # config.toml + env vars + workspace paths
-├── query.py        # operator tokenizer/validator, scoping, relaxation, exclusions
-├── relevance.py    # site/filetype/keyword relevance filter
-├── scanner.py      # parallel scans, fallback, archive fallback, --smart, --verify, resume, reports
+├── ui.py           # numbered result blocks, scan summary, recon view, CVE panel, banner/footer
+├── discovery.py    # URL inventory: URLScan (base + targeted), Wayback CDX, live robots/sitemap/homepage
+├── matching.py     # dork expression matcher (AND/OR/parens, site/ext/inurl/intitle/intext/...)
+├── google_cse.py   # optional Google Programmable Search client
+├── scanner.py      # inventory discovery, local matching, CSE merge, verification, reports
 ├── storage.py      # SQLite: scans / queries / results / events
-├── enrich.py       # HTTP verification, tech fingerprint, security headers, validation
+├── enrich.py       # HTTP verification, tech fingerprint, security headers
 ├── validate.py     # evidence-based exposure classification
 ├── cve.py          # CVE extraction + NVD / CISA KEV / EPSS verification + context
 ├── subdomains.py   # passive sources, DoH resolver, brute-force, takeover fingerprints
 ├── recon.py        # subdomain + DNS + live host + tech + TLS orchestration
 ├── report.py       # JSON / JSONL / CSV / TXT / Markdown / HTML exports
+├── query.py        # dork tokenizer/validator/scoping
 ├── htmlutil.py     # dependency-free tolerant DOM parser
-├── data/subdomains.txt  # built-in 434-entry wordlist
-├── engines/        # google, duckduckgo, bing, brave, searx, mojeek, yahoo + indexes + http + base
+├── data/subdomains.txt
 └── dorks/          # 377 built-in dorks, catalog + GHDB + custom files
 ```
 
@@ -231,10 +243,10 @@ cd /opt/DorkHit
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```
 
-109 network-free tests cover parsers, query validation/scoping/relaxation, relevance filtering, engine chain/multi fan-out/cooldown, SQLite dedupe/resume, report exports (XSS escaping), catalog/GHDB/custom files, subdomain sources/DoH/brute-force/takeover, validation verdicts, CVE verification (mocked NVD/KEV/EPSS + cache), and CLI commands.
+98 network-free tests cover dork tokenization/validation/scoping, the dork expression matcher, URL inventory parsing (URLScan, Wayback CDX, robots/sitemaps/homepage), Google CSE parsing (mocked), scanner matching/dedupe/verification/resume/reports, storage/export/XSS escaping, catalog/GHDB/custom files, subdomain sources/DoH/brute-force/takeover, validation verdicts, CVE verification (mocked NVD/KEV/EPSS + cache), and CLI commands.
 
 ---
 
 ## Legal and ethical notice
 
-DorkHit is for OSINT, security auditing of assets you own or are authorised to test, and legitimate research. Respect search engine terms and rate limits. You are responsible for complying with applicable laws (KVKK, GDPR, etc.). DorkHit does not bypass access controls; it queries public search engines, official APIs, public archives and publicly reachable URLs.
+DorkHit is for OSINT, security auditing of assets you own or are authorised to test, and legitimate research. Respect search engine and archive API terms and rate limits. You are responsible for complying with applicable laws (KVKK, GDPR, etc.). DorkHit does not bypass access controls; it queries public indexes, public archives, official APIs and publicly reachable URLs.

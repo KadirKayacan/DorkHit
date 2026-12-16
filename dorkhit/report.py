@@ -105,8 +105,11 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
         "blocked_events": int(event_counter.get("blocked", 0)),
         "categories": dict(categories.most_common()),
     }
+    stats["matched_queries"] = sum(1 for q in queries if int(q.get("result_count") or 0) > 0)
     if saved_stats.get("elapsed") is not None:
         stats["elapsed"] = saved_stats.get("elapsed")
+    if saved_stats.get("inventory") is not None:
+        stats["inventory"] = saved_stats.get("inventory")
     return {"scan": scan, "queries": queries, "results": results, "events": events, "stats": stats}
 
 
@@ -199,7 +202,6 @@ def export_markdown(data: dict[str, Any], path: Path) -> str:
         f"- **Date:** {_iso(scan.get('created_at'))}",
         f"- **Unique results:** {stats.get('unique_results', 0)}",
         f"- **Completed queries:** {stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}",
-        f"- **Blocked events:** {stats.get('blocked_events', 0)}",
         "",
         "## Sources",
         "",
@@ -308,13 +310,14 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     validation = stats.get("validation") or {}
     refresh = f'<meta http-equiv="refresh" content="{int(live_refresh)}">' if live_refresh else ""
 
+    inventory = stats.get("inventory") or {}
     cards = [
         ("Unique results", stats.get("unique_results", 0)),
-        ("Queries", f"{stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}"),
+        ("Queries matched", f"{stats.get('matched_queries', 0)}/{stats.get('queries_total', 0)}"),
         ("Confirmed findings", validation.get("confirmed", 0)),
         ("Probable findings", validation.get("probable", 0)),
-        ("Archive / index / code", sum(1 for r in results if r.get("source_kind") in ("archive", "index", "code") or r.get("archive_url"))),
-        ("Blocked events", stats.get("blocked_events", 0)),
+        ("Inventory URLs", inventory.get("size", 0)),
+        ("Live sources", sum(1 for r in results if r.get("source_kind") == "live")),
     ]
     cards_html = "".join(
         f'<div class="card"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div></div>' for k, v in cards
@@ -403,7 +406,7 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     )
     engine_options = "".join(f'<option value="{_esc(e)}">{_esc(e)}</option>' for e in unique_engines)
     kind_options = "".join(
-        f'<option value="{_esc(k)}">{_esc({"search": "Search engine", "archive": "Archive", "index": "Scan index", "code": "Code"}.get(k, k))}</option>'
+        f'<option value="{_esc(k)}">{_esc({"search": "Google CSE", "archive": "Wayback", "index": "URLScan", "live": "Live / sitemap", "code": "Code"}.get(k, k))}</option>'
         for k in unique_kinds
     )
     target_text = scan.get("target") or "-"

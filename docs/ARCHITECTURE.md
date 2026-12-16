@@ -1,6 +1,6 @@
 # DorkHit Architecture
 
-Version 1.5.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
+Version 2.0.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
 ## 1. Flow
 
@@ -10,14 +10,15 @@ CLI (cli.py)
         │
         ▼
 Scanner (scanner.py) ── ThreadPoolExecutor ── single-line progress
-  ├── EngineManager.search_chain()   engines/__init__.py
-  │     auto  : ordered fallback (DuckDuckGo → Bing → Brave → SearXNG → Mojeek → Yahoo; Google only when ready)
-  │     multi : configured engines in parallel, merged by canonical URL
-  ├── relevance.filter_relevant()    site/filetype/keyword constraints per engine
-  ├── EngineManager.deep_search()    Wayback, Common Crawl, URLScan, grep.app, GitHub (parallel)
-  ├── archive fallback               Wayback + URLScan when engines return nothing for a target query
-  ├── --smart relaxation             query.relax_variants()
-  ├── verify_result_rows()           enrich.py + validate.py
+  ├── discovery.discover_inventory(target, queries=[...])
+  │     ├── live    : robots.txt, sitemap index/urlsets (gzip), homepage title + internal links
+  │     ├── urlscan : page.domain index + targeted filename: queries from inurl/ext dorks
+  │     └── wayback : CDX url=target/* (2000 cap, status 200, collapsed URL keys)
+  ├── matching.match_inventory(query, entries)
+  │     └── QueryMatcher: implicit AND, | OR, parentheses, site/-site, ext,
+  │                       inurl, intitle, intext, inanchor, before/after, phrases, negation
+  ├── google_cse.GoogleCSEClient (optional keys) -> merge live search results
+  ├── verification (default on): enrich.verify_url + validate.assess_exposure
   ▼
 Storage (SQLite) → reports (report.py) → console (ui.py)
 ```
@@ -26,49 +27,40 @@ Storage (SQLite) → reports (report.py) → console (ui.py)
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Nine focused commands. Builds context (`cfg`, `console`), clean output, developer footer on human-readable outputs. No interactive menu. |
-| `ui.py` | Single-line-safe Rich renderers: banner (developer credit), footer, scan summary (with blocked-engine/zero-result explanation), numbered result blocks with validation badges, CVE panel, recon view, history table. |
-| `config.py` | Defaults + `~/.dorkhit/config.toml` + env vars. `engine="auto"` default; keys: Google CSE, GitHub, VirusTotal, OTX, NVD. |
-| `query.py` | Tokenizer/validator (English issues), query info extraction, scoping with placeholder substitution (bare `www.` targets preserved), exclusions, progressive relaxation. |
-| `relevance.py` | Rejects results violating site/negative-site/filetype/keyword constraints; engines returning only noise are treated as blocked and cooled down. |
-| `scanner.py` | Query building (catalog, exclusions, target files from recon JSON), parallel execution, engine cooldown-aware chain, archive fallback, `--deep`, `--smart`, verification, report export, interrupt/resume, JSONL streaming. |
+| `cli.py` | Nine focused commands. Builds context (`cfg`, `console`), clean output routing, developer footer on human-readable output. No interactive menu. |
+| `ui.py` | Single-line-safe Rich renderers: banner, footer, scan summary (matched queries, inventory and sources, verification), numbered result blocks, CVE panel, recon view, history table. |
+| `discovery.py` | Keyless target URL discovery. `discover_urlscan` uses URLScan Search API with scoped `page.domain:` and targeted `filename:` batches. `discover_wayback` reads Wayback CDX JSON. `discover_live` reads robots.txt, follows sitemap indexes/urlsets, captures homepage title and same-domain links. Entries are validated/scoped to the target and merged by canonical URL. |
+| `matching.py` | Compiles each dork into a boolean expression (implicit AND, `|`/OR, parentheses, negation) and evaluates operators against URL/title/snippet fields. Positive/negated `site:` constraints are enforced globally so `site:target a | b` scopes both branches. `inurl` matches the path + host unless the term contains query syntax. |
+| `google_cse.py` | Optional Google Programmable Search JSON API client. Quota/forbidden errors raise `GoogleCSEError`; scanner disables CSE for the remaining queries after a quota/forbidden error. |
+| `scanner.py` | Runs discovery once per target, evaluates all queries (local matcher + optional CSE), deduplicates by canonical URL, verifies matched rows (default on, `verify_limit` cap), writes SQLite + reports, supports resume. |
+| `config.py` | Defaults + `~/.dorkhit/config.toml` + env vars. Legacy engine/preset/deep/Shodan keys from older configs are dropped on load. |
+| `query.py` | Tokenizer/validator, `QueryInfo` extraction, placeholder substitution, scoping (`site:`/`inurl:`/global), exclusions. |
 | `storage.py` | SQLite WAL schema: scans, queries, results (unique per scan + canonical URL, metadata merges `seen_in`), events. |
-| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint, security header presence, `assess_exposure`, optional Wayback availability. |
-| `validate.py` | Conservative exposure classifier. Strong signatures first (private key, cloud credentials, Git config, `.env`, WordPress config, SQL dump, service-account JSON, directory listing, phpinfo, camera streams/interfaces, source maps, API docs), then block/soft-404 checks. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. Secret values are never stored in evidence. |
-| `cve.py` | Explicit CVE verification: NVD API 2.0 + CISA KEV + FIRST EPSS, context classification (`reference` advisory page vs `mention` on another page), 7-day CVE cache, 24h KEV cache, polite NVD spacing. Not attached automatically to scan reports. |
-| `subdomains.py` | Passive sources: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl; keyed: VirusTotal, OTX. DNS-derived hosts from NS/MX/CNAME/TXT. `DohResolver` (Google + Cloudflare, cached), wildcard-aware brute-force, takeover fingerprints. |
-| `recon.py` | Enumeration + live HTTP probing + tech detection + TLS certificate summary (`_tls_info`). No Shodan InternetDB vulnerability lists: shared CDN IPs would produce false attribution. |
-| `report.py` | Report data and exports: JSON, JSONL, CSV (verdict, evidence), TXT, Markdown, self-contained HTML with filters and developer credit. |
-| `engines/` | Seven engines (Google with CSE/Playwright/HTTP layers, DuckDuckGo vqd+lite, Bing RSS/HTML, Brave, SearXNG discovery, Mojeek, Yahoo) + `EngineManager` + deep index sources (`indexes.py`) + HTTP client (`http.py`). |
-| `dorks/` | 377 built-in dorks in 23 categories (English titles), catalog with profiles, custom files, GHDB cache/update. |
+| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint, security header presence, optional Wayback availability. |
+| `validate.py` | Conservative exposure classifier. Strong signatures first (private key, cloud credentials, Git config, `.env`, WordPress config, SQL dump, service-account JSON, directory listing, phpinfo, camera streams/interfaces, source maps, API docs), then block/soft-404 checks. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. |
+| `cve.py` | Explicit CVE verification: NVD API 2.0 + CISA KEV + FIRST EPSS, context classification, 7-day CVE cache, 24h KEV cache. Never attached automatically to scans. |
+| `subdomains.py` | Passive sources: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center; keyed: VirusTotal, OTX. DNS-derived hosts from NS/MX/CNAME/TXT. `DohResolver` (Google + Cloudflare, cached), wildcard-aware brute-force, takeover fingerprints. |
+| `recon.py` | Enumeration + live HTTP probing + tech detection + TLS certificate summary (`_tls_info`). No shared-IP vulnerability attribution. |
+| `report.py` | Report data and exports: JSON, JSONL, CSV, TXT, Markdown, self-contained HTML with filters and developer credit. |
+| `dorks/` | 377 built-in dorks in 23 categories, catalog with profiles (quick = 15 URL-discoverable dorks), custom files, GHDB cache/update. |
 
-## 3. Engine manager
+## 3. Why scrapers were removed
 
-- `resolve_chain("auto")`: ordered fallback; Google is included only when `google_ready()` (CSE keys or Playwright) because direct Google HTML is behind a JS wall. `-e google` forces it.
-- `resolve_chain("multi")`: engines from `general.multi_engines` (default all 7) run in parallel; results merge by canonical URL with `seen_in` metadata.
-- Cooldowns: `captcha`, `rate_limited`, `anomaly_wall`, `challenge`, `forbidden`, `anti_bot` or irrelevant-only responses cool an engine down (`engine_cooldown`, default 180 s). Deep sources have a separate cooldown (`deep_cooldown`).
-- `_run_engine` is pure (returns `_EngineRun`) so it runs safely in pool threads.
+Live testing from shared/data-center IPs consistently showed:
 
-## 4. Archive fallback
+- Google direct search → 429 `/sorry/` captcha wall.
+- DuckDuckGo → timeout / 202 anomaly wall.
+- Bing → empty RSS for `site:` queries, poisoned unrelated RSS for dorks, JS-only HTML without organic results.
+- Brave → 429, Mojeek → captcha/403, Yahoo → HTTP 500, SearXNG public instances → 429/challenge/empty.
+- Common Crawl index → repeated 504 gateway timeouts.
 
-For target-scoped queries whose search-engine chain returned nothing, `Scanner._process_query` calls `deep_search(query, target=domain, sources=["wayback", "urlscan"])` (configurable, disabled with `--no-archive-fallback`). Results are passed through `filter_relevant`. URLScan queries are only issued when the dork contains URL-level filters (`filetype/ext` or `inurl` terms); otherwise the API would return unrelated pages for the domain. `--deep` runs archive/index sources for every target query regardless of engine results.
+Keeping those engines only produced `blocked`/`rate limited` noise and zero-result scans. The working keyless path is URL/archive discovery plus local dork matching.
 
-## 5. Validation verdicts
+## 4. Known limits
 
-1. Strong signatures are checked before soft-404 heuristics.
-2. Block/challenge/error pages → `not_confirmed`.
-3. Expected sensitive file type with HTTP 200 but no matching signature → `not_confirmed` (custom 404 possible).
-4. Login forms → `informational`; camera interfaces/log/config files with partial evidence → `probable`; fallback accessible page → `informational`.
-5. Stored in `result.metadata.verification` with tech, headers, security headers, status, title and validation evidence.
-
-## 6. Adding an engine
-
-Subclass `BaseEngine`, implement `search(query, page, limit) -> EngineResponse` with `self.http`, `detect_block_reason` and `self.make_response`/`make_result`. Register in `ENGINE_CLASSES`, `AUTO_ORDER` and `ENGINE_ALIASES` in `engines/__init__.py`; add parser tests.
-
-## 7. Known limits
-
-- Google direct scraping is blocked by JS walls on most data-center IPs; use CSE keys or Playwright for Google.
-- Search engines may rate-limit/block an IP after bursts; cooldowns and archive fallback keep scans useful, and the summary clearly reports blocked engines.
-- Wayback/Common Crawl/crt.sh can return transient 5xx errors; they are reported per source and never abort a scan or recon.
-- Validation is based on the first 64 KB and is conservative; a `probable` finding needs manual review, and `confirmed` proves the exposure signature exists, not exploitability.
-- CVE verification proves an ID exists in NVD and its exploitation signals; it does not prove a scanned site runs vulnerable software.
+- **Wayback CDX** can be slow or return 503/timeouts; it is capped at 8 seconds and its status is reported per source. Other sources continue independently.
+- **URLScan** returns the latest 100 scans for the base query; targeted `filename:` queries extend coverage for dork-specific URL terms. URLScan has no visibility into pages never publicly scanned.
+- **Live discovery** is limited to robots.txt, sitemaps (up to 5) and one level of homepage links.
+- **Content-only dorks** (`intext:` / body matches) are evaluated against indexed titles/snippets and live metadata; configure Google CSE keys for live full-text web search.
+- **Verification** uses the first 64 KB of each response and is conservative. A `probable` finding needs manual review; `confirmed` proves the exposure signature exists, not exploitability.
+- **CVE verification** proves an ID exists in NVD and its exploitation signals; it does not prove a scanned site runs vulnerable software.

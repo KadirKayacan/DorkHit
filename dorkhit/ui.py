@@ -13,7 +13,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __developer_handle__, __tagline__, __version__
-from .models import Dork, EngineHealth, QueryItem
+from .models import Dork, QueryItem
 from .query import QueryIssue, validate_query
 from .report import engine_labels
 from .utils import human_duration, truncate
@@ -201,24 +201,6 @@ def render_queries_table(console: Console, items: list[QueryItem], *, limit: int
         _line(console, (f"... and {len(items) - limit} more queries.", "dim"))
 
 
-def render_health_table(console: Console, healths: list[EngineHealth]) -> None:
-    table = Table(header_style="bold cyan", title="Engine health check")
-    table.add_column("Engine", no_wrap=True)
-    table.add_column("State", justify="center", no_wrap=True)
-    table.add_column("Results", justify="right", no_wrap=True)
-    table.add_column("Time", justify="right", no_wrap=True)
-    table.add_column("Detail", ratio=3, overflow="fold")
-    for health in healths:
-        if health.ok:
-            state = Text("ACTIVE", style="green")
-        elif health.blocked:
-            state = Text("BLOCKED", style="yellow")
-        else:
-            state = Text("ERROR", style="red")
-        table.add_row(health.engine, state, str(health.results), human_duration(health.elapsed), health.detail or "-")
-    console.print(table)
-
-
 def render_validation(console: Console, query: str) -> list[QueryIssue]:
     issues = validate_query(query)
     if not issues:
@@ -254,8 +236,8 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
     _print(console, header)
 
     elapsed = stats.get("elapsed")
-    line = (f"{stats.get('unique_results', 0)} unique results · {stats.get('queries_done', 0)}/{stats.get('queries_total', 0)} queries"
-            f" · {stats.get('blocked_events', 0)} blocked events")
+    matched = stats.get("matched_queries", 0)
+    line = (f"{stats.get('unique_results', 0)} unique results · {matched}/{stats.get('queries_total', 0)} queries matched")
     if elapsed:
         line += f" · {human_duration(float(elapsed))}"
     _line(console, (line, ""))
@@ -265,48 +247,33 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
         parts = [f"{key.replace('_', ' ')} {value}" for key, value in validation.items() if value]
         _line(console, ("Verification: ", "dim"), (_fit(" · ".join(parts), width - 14), ""))
 
+    inventory = stats.get("inventory") or {}
+    if inventory:
+        inv_parts = [f"{inventory.get('size', 0)} URLs"]
+        for name in ("live", "urlscan", "wayback"):
+            src = (inventory.get("sources") or {}).get(name)
+            if src:
+                inv_parts.append(f"{name} {src.get('count', 0)}" if src.get("ok") else f"{name} unavailable")
+        _line(console, ("Inventory: ", "dim"), (_fit(" · ".join(inv_parts), width - 11), ""))
+
     engines = stats.get("engines") or {}
     if engines:
         top = " · ".join(f"{name} {count}" for name, count in list(engines.items())[:8])
-        _line(console, ("Sources: ", "dim"), (_fit(top, width - 9), ""))
+        _line(console, ("Found via: ", "dim"), (_fit(top, width - 10), ""))
 
     if stats.get("unique_results", 0) == 0:
-        _line(console, ("No results. Search engines appear blocked or rate-limited and archive fallback found no "
-                        "matching URLs. Try again later, add a proxy, or configure Google CSE keys (see 'dorkhit doctor').",
-                        "yellow"))
+        if inventory and int(inventory.get("size", 0)) > 0:
+            hint = (f"No matching URLs found among {inventory.get('size')} discovered target URLs. "
+                    "Try --profile full, add -q/--extra-query, or configure Google CSE keys (see 'dorkhit doctor').")
+        else:
+            hint = ("No public URLs were discovered for this target (URLScan, Wayback and live sources returned no data). "
+                    "Check the domain or try again later.")
+        _line(console, (_fit(hint, width), "yellow"))
 
     if output_files:
         _line(console, ("Reports: ", "dim"), (_fit(output_files[0].rsplit("/", 1)[0] if "/" in output_files[0] else "", width - 9), "dim"))
         for path in output_files[:4]:
             _line(console, ("  " + _fit(path, width - 2), "dim"))
-
-
-def render_events(console: Console, events: list[dict[str, Any]], limit: int = 4) -> None:
-    interesting = [e for e in events if e.get("kind") in ("blocked", "error")]
-    if not interesting:
-        return
-    width = max(40, console.width or 80)
-    grouped: dict[tuple[str, str], str] = {}
-    for event in interesting:
-        key = (str(event.get("engine") or "?"), str(event.get("kind") or "error"))
-        grouped[key] = str(event.get("message") or "")
-    parts: list[tuple[str, str]] = []
-    shown = 0
-    for (engine, kind), message in list(grouped.items()):
-        if shown >= limit:
-            break
-        reason = re.sub(r"^page \d+:\s*", "", message).strip()
-        parts.append((f"{engine} ({_fit(reason or kind, 22)})", "red" if kind == "error" else "yellow"))
-        parts.append((" · ", "dim"))
-        shown += 1
-    text = Text()
-    text.append("Blocked/failed: ", style="dim")
-    remaining = len(grouped) - shown
-    for content, style in parts[:-1]:
-        text.append(content, style=style)
-    if remaining > 0:
-        text.append(f"+{remaining} more", style="dim")
-    _print(console, text)
 
 
 # ---------------------------------------------------------------------------
@@ -486,8 +453,8 @@ def render_scans_table(console: Console, scans: list[dict[str, Any]]) -> None:
 
 
 __all__ = [
-    "banner", "footer", "render_results", "render_dorks_table", "render_queries_table", "render_health_table",
+    "banner", "footer", "render_results", "render_dorks_table", "render_queries_table",
     "render_scans_table",
-    "render_validation", "print_json", "render_scan_summary", "render_events", "render_cves",
+    "render_validation", "print_json", "render_scan_summary", "render_cves",
     "render_recon", "validation_summary", "VERDICT_STYLE", "SEVERITY_STYLE",
 ]

@@ -78,40 +78,6 @@ class SearchResult:
 
 
 @dataclass
-class EngineResponse:
-    """Single-page response from an engine."""
-
-    results: list[SearchResult] = field(default_factory=list)
-    engine: str = "unknown"
-    query: str = ""
-    page: int = 0
-    blocked: bool = False
-    block_reason: str = ""
-    error: str = ""
-    elapsed: float = 0.0
-    raw_count: int = 0
-    route: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return not self.blocked and not self.error
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "engine": self.engine,
-            "query": self.query,
-            "page": self.page,
-            "blocked": self.blocked,
-            "block_reason": self.block_reason,
-            "error": self.error,
-            "elapsed": self.elapsed,
-            "raw_count": self.raw_count,
-            "route": self.route,
-            "results": [r.to_dict() for r in self.results],
-        }
-
-
-@dataclass
 class Dork:
     """A dork definition from the catalog."""
 
@@ -147,32 +113,6 @@ class QueryItem:
     severity: str = "medium"
     mode: str = "global"
     tags: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class Event:
-    ts: float
-    scan_id: int | None
-    query_id: int | None
-    engine: str
-    kind: str          # blocked | error | fallback | info | deep | verify
-    message: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class EngineHealth:
-    engine: str
-    ok: bool
-    detail: str = ""
-    results: int = 0
-    elapsed: float = 0.0
-    blocked: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

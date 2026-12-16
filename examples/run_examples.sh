@@ -3,19 +3,21 @@
 set -euo pipefail
 DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit}"
 
-# Target scan (default profile: quick)
+# Target scans (keyless URL discovery + local dork matching + HTTP verification)
 "$DORKHIT" scan example.com --dry-run
-"$DORKHIT" scan example.com --profile quick --verify
-"$DORKHIT" scan example.com --profile bugbounty --deep --verify
+"$DORKHIT" scan example.com --show 25
+"$DORKHIT" scan owasp.org --profile full --no-verify --show 40
 
 # Multi-target and target list scans
 "$DORKHIT" scan -t example.com -t example.org --workers 4
 "$DORKHIT" scan --target-file recon.json --profile quick
 
-# Direct dork queries
+# Target-scoped dork queries (no API key needed)
 "$DORKHIT" search 'site:example.com ext:env'
-"$DORKHIT" search -q 'intitle:"index of" "parent directory"' --deep --verify
-"$DORKHIT" search 'site:example.com ext:log' -e multi --multi-engines duckduckgo,bing,brave
+"$DORKHIT" search 'site:example.com inurl:login' --verify
+
+# Global dork queries (require GOOGLE_API_KEY + GOOGLE_CX)
+"$DORKHIT" search 'intitle:"index of" "parent directory"'
 
 # Recon and subdomains
 "$DORKHIT" recon example.com --brute
