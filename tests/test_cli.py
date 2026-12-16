@@ -236,9 +236,12 @@ print(sid)
         # find preset scoped to a site: auto queries get site:, global-only ones are skipped
         res = run_cli(["find", "city-cameras", "--site", "example.com", "--dry-run", "--json"], self.ws)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        queries = [q["query"] for q in json.loads(res.stdout)["queries"]]
-        self.assertTrue(queries)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["presets"], ["city-cameras"])
+        queries = [q["query"] for q in payload["queries"]]
+        self.assertGreater(len(queries), 5)
         self.assertTrue(all(q.startswith("site:example.com") for q in queries))
+        self.assertTrue(any("traffic" in q.lower() for q in queries))
         self.assertFalse(any("site:earthcam.com" in q for q in queries))
 
         # plain-language builder through find
@@ -248,9 +251,12 @@ print(sid)
         query = json.loads(res.stdout)["queries"][0]["query"]
         self.assertEqual(query, "site:example.com intitle:report filetype:pdf password")
         # positional keywords without preset
-        res = run_cli(["find", "confidential", "--site", "example.com", "--dry-run", "--silent"], self.ws)
+        res = run_cli(["find", "budget", "--site", "example.com", "--dry-run", "--silent"], self.ws)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("site:example.com confidential", res.stdout)
+        self.assertIn("site:example.com budget", res.stdout)
+        # a preset alias as a positional word is recognized even together with --site
+        res = run_cli(["find", "confidential", "--site", "example.com", "--dry-run", "--json"], self.ws)
+        self.assertEqual(json.loads(res.stdout)["presets"], ["leaked-documents"])
 
     def test_engines_command(self):
         res = run_cli(["engines", "--json"], self.ws)

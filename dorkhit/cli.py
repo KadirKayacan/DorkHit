@@ -457,8 +457,10 @@ def cmd_find(args: argparse.Namespace, ctx: Ctx) -> int:
     preset_names: list[str] = list(args.preset or [])
     keywords: list[str] = list(args.keyword or [])
     for token in (getattr(args, "subject", None) or []):
-        if not preset_names and resolve_recipe_name(token) and not keywords and not any(
-                [args.site, args.contains, args.title, args.url, args.filetype, args.or_term]):
+        # A positional word is treated as a preset name unless manual filters/keywords were already given.
+        manual_filters_given = bool(keywords or args.contains or args.title or args.url or args.filetype
+                                    or args.or_term or args.phrase or args.before or args.after)
+        if not preset_names and resolve_recipe_name(token) and not manual_filters_given:
             preset_names.append(token)
         else:
             keywords.append(token)
