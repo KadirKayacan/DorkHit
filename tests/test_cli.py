@@ -201,6 +201,22 @@ print(sid)
         self.assertEqual(res.returncode, 0)
         self.assertIn("--brute", res.stdout)
         self.assertIn("--wordlist", res.stdout)
+        self.assertIn("--search-subs", res.stdout)
+        self.assertIn("subdomaincenter", res.stdout)
+
+    def test_engines_command(self):
+        res = run_cli(["engines", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["engine_mode"], "quality")
+        self.assertEqual(len(payload["engines"]), 12)
+        self.assertEqual(payload["ranking"][0], "duckduckgo")
+        row = payload["engines"][0]
+        for key in ("engine", "rank", "score", "runs", "success", "blocked", "cooldown"):
+            self.assertIn(key, row)
+        res = run_cli(["engines", "--reset", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertTrue(json.loads(res.stdout)["reset"])
 
 
 if __name__ == "__main__":

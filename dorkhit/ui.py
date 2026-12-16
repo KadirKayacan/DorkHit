@@ -93,7 +93,7 @@ def render_recon(console: Console, data: dict[str, Any]) -> None:
     for name, info in (data.get("sources") or {}).items():
         if isinstance(info, dict):
             status = info.get("status", "")
-            mark = "✓" if status == "ok" else ("•" if status == "empty" else "✗")
+            mark = "✓" if status == "ok" else ("•" if status == "empty" else ("–" if status == "skipped" else "✗"))
             source_bits.append(f"{name}:{info.get('count', 0)}{mark}")
     brute = data.get("bruteforce") or {}
     brute_text = ""
@@ -103,12 +103,16 @@ def render_recon(console: Console, data: dict[str, Any]) -> None:
     wildcard_text = ""
     if wildcard.get("detected"):
         wildcard_text = f"\n[bold]Wildcard DNS:[/bold] [yellow]var[/yellow] ({', '.join(wildcard.get('ips') or wildcard.get('cnames') or [])})"
+    search_info = data.get("search_subs") or {}
+    search_text = ""
+    if search_info.get("enabled"):
+        search_text = f"\n[bold]Arama dork'lari:[/bold] {search_info.get('found', 0)} host"
     console.print(Panel(
         f"[bold]Hedef:[/bold] {data.get('domain')}\n"
         f"[bold]Alt alan adi:[/bold] {data.get('subdomain_count', 0)} "
         f"(kaynak: {data.get('subdomain_source') or '-'})\n"
         f"[bold]Canli host:[/bold] {data.get('live_count', 0)}/{sum(1 for h in (data.get('hosts') or []) if h.get('status_code'))}"
-        + brute_text + wildcard_text
+        + brute_text + wildcard_text + search_text
         + (f"\n[dim]Kaynak durumlari: {' | '.join(source_bits)}[/dim]" if source_bits else ""),
         title="Recon Ozeti", border_style="cyan", expand=False,
     ))

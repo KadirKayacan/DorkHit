@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dorkhit"
-version = "1.1.0"
+version = "1.2.0"
 description = "DorkHit - Cok katmanli, coklu motorlu ve arsiv destekli gelismis OSINT / dorking araci"
 readme = "README.md"
 requires-python = ">=3.11"

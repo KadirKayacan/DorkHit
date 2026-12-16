@@ -54,8 +54,8 @@ Bu belge DorkHit'in iç yapısını, bir sorgunun uçtan uca nasıl işlendiğin
 | `scanner.py` | Sorgu seti üretme (çoklu hedef, `--exclude-domain`), paralel yürütme, `--smart` gevşetme, `--deep` çağrıları, doğrulama, kesme/resume, rapor tetikleme. |
 | `storage.py` | SQLite şeması ve thread-safe CRUD; URL tekilleştirme + `seen_in` birleştirme. |
 | `enrich.py` | `verify_url` (HTTP durum/başlık/sunucu/içerik tipi + teknoloji parmak izi), `verify_result_rows`, `wayback_availability`, `resolve_ip`. |
-| `subdomains.py` | Pasif alt alan adı kaynakları (certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback), `DohResolver` (Google/Cloudflare), wildcard tespitli brute-force, takeover CNAME parmak izleri. |
-| `recon.py` | Alt alan adı + DoH DNS + canlı host + teknoloji + Shodan InternetDB orkestrasyonu; çoklu domain. |
+| `subdomains.py` | Pasif alt alan adı kaynakları (certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl) + anahtarlı kaynaklar (VirusTotal, OTX, Shodan DNS) + DNS kayıt türetme + arama hostları; `DohResolver` (Google/Cloudflare), wildcard tespitli brute-force, takeover CNAME parmak izleri. |
+| `recon.py` | Alt alan adı + DoH DNS + canlı host + teknoloji + Shodan InternetDB orkestrasyonu; çoklu domain; `--search-subs` ile arama dork'larından host toplama. |
 | `web.py` | SQLite'tan her istekte taze rapor üreten `ThreadingHTTPServer`. |
 | `htmlutil.py` | Bağımlılıksız DOM çözücü (`Node`, `parse_html`); script/style metnini atar, kapanmamış etiketleri tolere eder. |
 | `utils.py` | Yönlendirme çözme (`unwrap_url`), kanonik URL, kök alan adı, proxy havuzu, `RateLimiter`, UA listesi. |
@@ -162,13 +162,28 @@ Hiçbir kısıt yoksa tüm sonuçlar korunur. Bu filtre özellikle veri merkezi 
 
 `_run_engine` aynı zamanda tek-motor zincir adımıdır: engel/hata → sonuç yok → sıradaki motor; sonuç → dur. Alaka filtresi her iki modda da motor başına uygulanır.
 
+### 9b. `quality` profili ve motor istatistikleri
+
+- Her `_run_engine` çağrısı sonunda `update_engine_stats(engine, results_count, blocked, error, empty, elapsed)` çağrılır; `EngineManager._stats` sözlüğü `runs/success/empty/blocked/errors/results/total_elapsed/last_blocked/last_success` alanlarını tutar ve `save_stats()` ile `cache/engine_stats.json` dosyasına atomik yazılır (Scanner.run sonu, recon arama kaynağı).
+- `quality_scores()` her motor için: `runs == 0` ise prior (Google anahtarı yoksa Google 40, diğerleri `ENGINE_PRIORS`); aksi hâlde
+  `score = 100*(0.65*reliability + 0.20*success_rate + 0.15*time_factor) + 0.10*prior`
+  burada `success_rate = (success+1)/(runs+2)`, `reliability = (success - 0.85*blocked - 0.70*errors - 0.15*empty)/runs`, `time_factor = max(0, 1 - min(avg_time,20)/25)`. Aktif cooldown'daki motorlardan 40 puan düşülür; sonuç 0..130 aralığına kırpılır.
+- `quality_ranking()` puanlara göre sıralar. `search_chain(engine="quality")`, `quality_top_n` (varsayılan 4) büyüklüğünde tier'lar hâlinde `_search_multi` çalıştırır; bir tier sonuç ürettiyse durur, aksi hâlde sonraki tier'a geçer. `allow_fallback=False` ise yalnızca ilk motor denenir.
+- `engine_info()` CLI `engines` komutu için puan, sıra, geçmiş, ortalama süre ve cooldown satırlarını üretir; `reset_stats()` geçmişi ve dosyayı siler.
+
 ## 10. Recon / alt alan adı akışı
 
 ```
 run_recon(domain)
-  ├─ enumerate_subdomains(domain)
+  ├─ [--search-subs] _search_subdomains -> site:*.domain multi motor sonuclari -> extra_hosts ("search")
+  ├─ enumerate_subdomains(domain, api_keys, extra_hosts)
   │    ├─ pasif kaynaklar (ThreadPool, timeout 12 sn)  -> records[host] = {sources, ips, cnames}
-  │    ├─ DohResolver.records(domain)                 -> apex A/AAAA/CNAME/MX/NS/TXT
+  │    │    keyless: certspotter, crtsh, hackertarget, rapiddns, urlscan, wayback,
+  │    │             subdomaincenter, commoncrawl
+  │    │    keyed  : virustotal, otx, shodan (anahtar yoksa "skipped")
+  │    ├─ extra_hosts -> "search" kaynagi
+  │    ├─ DohResolver.records(domain) -> apex A/AAAA/CNAME/MX/NS/TXT
+  │    │    └─ _extract_dns_hosts (NS/MX/CNAME/TXT-SPF) -> "dns-records" kaynagi
   │    ├─ [--brute] detect_wildcard -> brute_force_subdomains (DoH, paralel)
   │    └─ DoH resolve_host(host) (ilk max_dns_hosts host) -> guncel IP/CNAME
   ├─ takeover_hint(cnames)                            -> takeover_candidate / service

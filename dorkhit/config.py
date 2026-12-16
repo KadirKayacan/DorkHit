@@ -10,7 +10,8 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "general": {
-        "engine": "auto",
+        "engine": "quality",
+        "quality_top_n": 4,
         "pages": 1,
         "delay": 1.5,
         "timeout": 15,
@@ -49,6 +50,8 @@ DEFAULTS: dict[str, Any] = {
         "google_cx": "",
         "github_token": "",
         "shodan_api_key": "",
+        "virustotal_api_key": "",
+        "otx_api_key": "",
     },
     "searx": {
         "hosts": [],
@@ -70,9 +73,11 @@ ENV_MAP: dict[str, tuple[str, str]] = {
     "GITHUB_TOKEN": ("keys", "github_token"),
     "GH_TOKEN": ("keys", "github_token"),
     "SHODAN_API_KEY": ("keys", "shodan_api_key"),
+    "VIRUSTOTAL_API_KEY": ("keys", "virustotal_api_key"),
+    "OTX_API_KEY": ("keys", "otx_api_key"),
 }
 
-_SECRET_KEYS = {"google_api_key", "github_token", "shodan_api_key"}
+_SECRET_KEYS = {"google_api_key", "github_token", "shodan_api_key", "virustotal_api_key", "otx_api_key"}
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

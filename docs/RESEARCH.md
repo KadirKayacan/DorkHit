@@ -98,3 +98,22 @@ Bu gözlemler IP'ye, bölgeye ve saate göre değişebilir. DorkHit'in tasarım�
 | crt.sh | Zaman zaman 502 / bağlantı hatası. | Yedek CT kaynağı; hata `sources[crtsh]` içinde raporlanır. |
 
 Ek motorların engellenmesi DorkHit için beklenen bir durumdur: her biri kendi `blocked` nedenini (`challenge`, `captcha`, `rate_limited`) döndürür, cooldown'a alınır ve `multi` modunda diğer motorların sonuçlarını etkilemez. Residential IP, kendi proxy'si veya kendi SearXNG örneği kullananlar bu motorlardan ek sonuç alabilir.
+
+## 10. Alt alan adı kaynakları ve `quality` profili testleri (üçüncü tur)
+
+| Uç nokta / yöntem | Gözlem | DorkHit'te karşılığı |
+|---|---|---|
+| `api.subdomain.center/?domain=example.com` | İlk çağrı 200 JSON dizi (~13 KB, 500 host); ikinci çağrı 503 "server busy (64 queries in flight)". | `src_subdomaincenter`: 503'te 1.2 sn sonra bir kez tekrar; başarısızsa `sources` içinde not. |
+| Common Crawl CDX `url=*.example.com` | CC-MAIN-2026-47 limit=100 → 504; limit=500 → 200 (278 satır, hostlar example.com/www.example.com); CC-MAIN-2026-43 limit=100 → 200; bazı koleksiyonlar 504. | `src_commoncrawl`: collinfo 12 saat önbellek, ilk 3 koleksiyonu dener, 504'te sonrakine geçer. |
+| `dns.bufferover.run/dns?q=.example.com` | Bağlantı kurulamadı (000). | Eklenmedi. |
+| `sonar.omnisint.io/subdomains/example.com` | 404. | Eklenmedi. |
+| `otx.alienvault.com/.../passive_dns` (anahtarsız) | 403 `{"detail":"Authentication required"}`. | `src_otx`: `OTX_API_KEY` tanımlıysa otomatik devreye girer. |
+| VirusTotal `/domains/{d}/subdomains` | Anahtar olmadan test edilemedi (401 beklenir). | `src_virustotal`: `VIRUSTOTAL_API_KEY` ile. |
+| Shodan `/dns/domain/{d}` | Anahtar olmadan test edilemedi. | `src_shodan`: mevcut `SHODAN_API_KEY` ile. |
+| crt.sh (`?q=%.example.com&output=json`) | Bu turda bağlantı zaman aşımı / 502. | Yedek CT kaynağı olarak kalır. |
+| DNS kayıt türetme | NS/MX/CNAME/TXT (SPF `include:`, `a:`, `mx:`) içindeki aynı alan adına ait hostlar. | `_extract_dns_hosts` → `dns-records` kaynağı. |
+| `example.com` tam pasif + brute testi | 3 → **503 alt alan adı** (certspotter 2, urlscan 2, hackertarget 2, rapiddns 3, subdomaincenter 500, commoncrawl 2, brute 1); `crtsh`/`wayback` hata verdi, `dns-records` boş. | Yeni varsayılan kaynak listesi + hata izolasyonu. |
+| `quality` modu canlı testi (`linux kernel`) | Tier-1: DuckDuckGo (anomaly), Bing (10 sonuç), SearXNG (challenge), Brave (captcha). Bing puanı 101.7 → 1. sıra; engellenenler 0.0. | `EngineManager.quality_scores/ranking` + tier fallback + `engine_stats.json`. |
+| Motor istatistikleri sonrası sıralama | `bing > mojeek > yahoo > startpage > ecosia > yandex > qwant > wiby > google > duckduckgo > searx > brave` | `dorkhit engines` tablosu ile doğrulandı. |
+
+Not: `subdomain.center` gibi toplu API'ler `example.com` gibi test alan adlarında yüzlerce geçersiz/otomatik üretilmiş host döndürebilir; DorkHit hostları alan adı kapsamına göre süzer, DoH ile çözer (varsayılan en fazla 250 host) ve JSON çıktısında kaynak bazında raporlar.

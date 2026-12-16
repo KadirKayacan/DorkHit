@@ -3,7 +3,8 @@
 # veya:        dorkhit --config ./examples/config.toml ...
 
 [general]
-engine = "auto"
+engine = "quality"          # quality|auto|multi|google|duckduckgo|...
+quality_top_n = 4           # quality modunda ilk tierde paralel sorgulanacak motor sayisi
 pages = 1
 delay = 1.5
 timeout = 15
@@ -34,7 +35,9 @@ multi_engines = ["google", "duckduckgo", "bing", "searx", "brave", "mojeek", "ya
 google_api_key = ""
 google_cx = ""
 github_token = ""
-shodan_api_key = ""
+shodan_api_key = ""        # InternetDB anahtarsiz calisir; bu anahtar Shodan DNS alt alan adi kaynagini da acar
+virustotal_api_key = ""    # opsiyonel: VirusTotal alt alan adi kaynagi
+otx_api_key = ""           # opsiyonel: AlienVault OTX pasif DNS kaynagi
 
 [searx]
 hosts = []

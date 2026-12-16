@@ -310,6 +310,13 @@ class Scanner:
                 pass
             self._stream_handle = None
 
+        save_stats = getattr(self.manager, "save_stats", None)
+        if callable(save_stats):
+            try:
+                save_stats()
+            except Exception:
+                pass
+
         summary = ScanSummary(
             scan_id=scan_id, status=final_status, queries_total=total_queries, queries_done=done_queries,
             results_total=results_total, new_results=new_results, elapsed=round(elapsed, 2),

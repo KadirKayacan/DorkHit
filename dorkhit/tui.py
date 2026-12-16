@@ -184,8 +184,9 @@ def _action_recon(cfg: Config, console: Console) -> None:
     wordlist = ""
     if brute:
         wordlist = _ask("Kelime listesi dosyasi (bos=yerlesik liste)", "")
+    search_subs = _confirm("Arama motoru dork'lariyla da (site:*.domain) alt alan adi toplansin mi? (yavas olabilir)", False)
     data = run_recon(cfg, domain, live=live, timeout=float(cfg.get("general.timeout", 8) or 8),
-                     brute=brute, wordlist=wordlist or None)
+                     brute=brute, wordlist=wordlist or None, search_subs=search_subs)
     render_recon(console, data)
     path = cfg.reports_dir / f"recon-{data.get('domain')}-{int(time.time())}.json"
     path.parent.mkdir(parents=True, exist_ok=True)

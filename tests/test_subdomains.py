@@ -147,9 +147,13 @@ class SubdomainHelpersTests(unittest.TestCase):
                     resolve_dns=True, brute=True, wordlist=wl,
                 )
         hosts = result["subdomains"]
-        self.assertEqual(hosts, ["api.example.com", "cdn.example.com", "new.example.com", "wild.example.com", "www.example.com"])
+        self.assertEqual(hosts, ["api.example.com", "cdn.example.com", "new.example.com", "ns1.example.com",
+                                 "wild.example.com", "www.example.com"])
         self.assertNotIn("example.com", hosts)
         details = {d["host"]: d for d in result["subdomain_details"]}
+        # DNS kayitlarindan (NS) turetilen host
+        self.assertEqual(details["ns1.example.com"]["sources"], ["dns-records"])
+        self.assertEqual(result["sources"]["dns-records"]["status"], "ok")
         self.assertIn("certspotter", details["www.example.com"]["sources"])
         self.assertIn("hackertarget", details["www.example.com"]["sources"])
         self.assertIn("bruteforce", details["new.example.com"]["sources"])
@@ -176,6 +180,118 @@ class SubdomainHelpersTests(unittest.TestCase):
         self.assertEqual(result["subdomains"], [])
         self.assertEqual(result["sources"]["certspotter"]["status"], "error")
         self.assertIn("boom", result["subdomain_notes"])
+
+    def test_dns_record_host_extraction(self):
+        dns = {
+            "NS": ["ns1.example.com.", "ns2.example.com.", "ns1.other.net."],
+            "MX": ["10 mail.example.com.", "20 mx.other.net."],
+            "TXT": ["v=spf1 include:spf.example.com include:_spf.google.com a:web.example.com mx:mail2.example.com -all"],
+            "CNAME": ["www.example.com."],
+            "A": ["1.2.3.4"],
+        }
+        hosts = subs._extract_dns_hosts(dns, "example.com")
+        self.assertEqual(hosts, ["mail.example.com", "mail2.example.com", "ns1.example.com",
+                                 "ns2.example.com", "spf.example.com", "web.example.com", "www.example.com"])
+
+    def test_new_free_source_subdomain_center(self):
+        class Resp:
+            status_code = 200
+            def json(self):
+                return ["a.example.com", "*.wild.example.com", "b.other.org", "www.example.com"]
+
+        with mock.patch.object(subs, "_get", return_value=Resp()):
+            hits, note = subs.src_subdomain_center("example.com", 5)
+        self.assertEqual(note, "")
+        self.assertEqual(sorted(h[0] for h in hits), ["a.example.com", "wild.example.com", "www.example.com"])
+
+    def test_new_free_source_commoncrawl(self):
+        collections = [{"id": "CC-MAIN-2026-47", "api": "https://index.commoncrawl.org/CC-MAIN-2026-47-index"},
+                       {"id": "CC-MAIN-2026-43", "api": "https://index.commoncrawl.org/CC-MAIN-2026-43-index"}]
+        calls = []
+
+        class Resp:
+            def __init__(self, status, payload=None, text=""):
+                self.status_code = status
+                self._payload = payload
+                self.text = text
+            def json(self):
+                return self._payload
+
+        def fake_get(url, params=None, **kwargs):
+            calls.append(url)
+            if "collinfo" in url:
+                return Resp(200, payload=[{"id": c["id"], "cdx-api": c["api"]} for c in collections])
+            if "2026-47" in url:
+                return Resp(504, text="<html>504</html>")
+            return Resp(200, text='{"url": "https://www.example.com/a"}\n{"url": "https://api.example.com/b"}\n{"url": "https://other.org/x"}\n')
+
+        subs._CC_CACHE["collections"] = []
+        subs._CC_CACHE["ts"] = 0.0
+        with mock.patch.object(subs, "_get", side_effect=fake_get):
+            hits, note = subs.src_commoncrawl("example.com", 5)
+        self.assertEqual(note, "")
+        self.assertEqual(sorted(h[0] for h in hits), ["api.example.com", "www.example.com"])
+        self.assertTrue(any("2026-43" in c for c in calls))
+
+    def test_keyed_sources(self):
+        class Resp:
+            status_code = 200
+            def __init__(self, payload):
+                self._payload = payload
+            def json(self):
+                return self._payload
+
+        vt_payload = {"data": [{"id": "api.example.com"}, {"id": "cdn.example.com"}, {"id": "x.other.org"}]}
+        with mock.patch.object(subs, "_get", return_value=Resp(vt_payload)):
+            hits, note = subs.src_virustotal("example.com", 5, "test-key")
+        self.assertEqual(sorted(h[0] for h in hits), ["api.example.com", "cdn.example.com"])
+        self.assertEqual(subs.src_virustotal("example.com", 5, "")[1], "API anahtari yok")
+
+        otx_payload = {"passive_dns": [
+            {"hostname": "mail.example.com", "address": "1.2.3.4", "record_type": "A"},
+            {"hostname": "mail.example.com", "address": "mx.example.net", "record_type": "CNAME"},
+            {"hostname": "other.org", "address": "5.6.7.8", "record_type": "A"},
+        ]}
+        with mock.patch.object(subs, "_get", return_value=Resp(otx_payload)):
+            hits, note = subs.src_otx("example.com", 5, "test-key")
+        self.assertEqual(hits[0][0], "mail.example.com")
+        self.assertEqual(hits[0][1], ["1.2.3.4"])
+        self.assertEqual(hits[0][2], ["mx.example.net"])
+
+        shodan_payload = {"subdomains": ["www", "api", "www"], "data": [
+            {"subdomain": "api", "type": "A", "value": "9.9.9.9"},
+            {"subdomain": "cdn", "type": "CNAME", "value": "cdn.example.net"},
+        ]}
+        with mock.patch.object(subs, "_get", return_value=Resp(shodan_payload)):
+            hits, note = subs.src_shodan("example.com", 5, "test-key")
+        by_host = {h: (ips, cnames) for h, ips, cnames in hits}
+        self.assertEqual(sorted(by_host), ["api.example.com", "cdn.example.com", "www.example.com"])
+        self.assertEqual(by_host["api.example.com"][0], ["9.9.9.9"])
+        self.assertEqual(by_host["cdn.example.com"][1], ["cdn.example.net"])
+
+    def test_enumerate_keyed_source_skip_and_all(self):
+        resolver = FakeResolver(apex={"A": ["1.1.1.1"]})
+        with mock.patch.dict(subs._SOURCE_FUNCS, {}, clear=True), \
+             mock.patch.dict(subs._KEYED_FUNCS, {"virustotal": lambda d, t, k: ([("vt.example.com", [], [])], "")}, clear=False):
+            # Anahtar yoksa skipped
+            res = subs.enumerate_subdomains("example.com", sources=["virustotal"], resolver=resolver, resolve_dns=True)
+            self.assertEqual(res["sources"]["virustotal"]["status"], "skipped")
+            self.assertEqual(res["subdomains"], [])
+            # Anahtar varsa calisir
+            res2 = subs.enumerate_subdomains("example.com", sources=["all"], resolver=resolver, resolve_dns=True,
+                                             api_keys={"virustotal": "k"})
+            self.assertIn("vt.example.com", res2["subdomains"])
+            self.assertEqual(res2["sources"]["virustotal"]["status"], "ok")
+
+    def test_enumerate_extra_hosts_search_source(self):
+        resolver = FakeResolver(apex={"A": ["1.1.1.1"]})
+        with mock.patch.dict(subs._SOURCE_FUNCS, {}, clear=True):
+            res = subs.enumerate_subdomains("example.com", sources=["certspotter"], resolver=resolver, resolve_dns=True,
+                                            extra_hosts=["search.example.com", "out.other.org", "www.example.com"])
+        self.assertEqual(sorted(res["subdomains"]), ["search.example.com", "www.example.com"])
+        details = {d["host"]: d for d in res["subdomain_details"]}
+        self.assertEqual(details["search.example.com"]["sources"], ["search"])
+        self.assertEqual(res["sources"]["search"]["count"], 2)
 
     def test_wildcard_bruteforce_filters_fake(self):
         resolver = FakeResolver(mapping={"real.example.com": {"ips": ["5.5.5.5"], "cnames": []},
@@ -207,6 +323,37 @@ class ReconTests(unittest.TestCase):
         self.assertEqual(data["hosts"], [])
         self.assertEqual(data["dns"]["A"], ["1.2.3.4"])
         self.assertEqual(data["subdomain_count"], 1)
+
+    def test_run_recon_search_subs_passes_extra_hosts_and_keys(self):
+        enum = {
+            "domain": "example.com", "subdomains": ["search.example.com"], "subdomain_count": 1,
+            "subdomain_details": [{"host": "search.example.com", "sources": ["search"], "ips": [],
+                                   "cnames": [], "takeover_candidate": False, "takeover_service": ""}],
+            "subdomain_source": "search", "subdomain_notes": "", "sources": {"search": {"count": 1, "status": "ok", "note": ""}},
+            "dns": {}, "wildcard": {"detected": False, "ips": [], "cnames": []},
+            "bruteforce": {"enabled": False, "wordlist_size": 0, "checked": 0, "found": 0},
+        }
+        captured = {}
+
+        def fake_enum(domain, **kwargs):
+            captured.update(kwargs)
+            return enum
+
+        class Cfg:
+            def get(self, key, default=None):
+                return default
+            def secret(self, key):
+                return {"keys.virustotal_api_key": "vt-key", "keys.otx_api_key": "", "keys.shodan_api_key": "sh-key"}.get(key, "")
+
+        with mock.patch("dorkhit.recon._search_subdomains", return_value=(["search.example.com"], "")) as mock_search, \
+             mock.patch("dorkhit.recon.enumerate_subdomains", side_effect=fake_enum):
+            data = run_recon(Cfg(), "example.com", live=False, check_shodan=False, search_subs=True)
+        mock_search.assert_called_once()
+        self.assertEqual(captured.get("extra_hosts"), ["search.example.com"])
+        self.assertEqual(captured.get("api_keys"), {"virustotal": "vt-key", "otx": "", "shodan": "sh-key"})
+        self.assertTrue(data["search_subs"]["enabled"])
+        self.assertEqual(data["search_subs"]["found"], 1)
+        self.assertEqual(data["subdomains"], ["search.example.com"])
 
     def test_run_recon_live_probes_hosts_and_tech(self):
         enum = {

@@ -55,7 +55,8 @@ Ornekler:
 
   # Alt alan adi + DNS + canli host + teknoloji + Shodan InternetDB kesfi
   dorkhit recon -d example.com --brute
-  dorkhit subdomains -d example.com --brute
+  dorkhit subdomains -d example.com --brute --search-subs
+  dorkhit engines                              # motor guvenilirlik puanlari / gecmis
 
   # Operatorlerden ozel dork olustur ve yazim varyantlari uret
   dorkhit build -t example.com --inurl admin --filetype env,ini --variants 3
@@ -98,7 +99,9 @@ def add_global_flags(parser: argparse.ArgumentParser, suppress: bool = False) ->
 
 def add_run_options(parser: argparse.ArgumentParser, *, target_mode: bool = False) -> None:
     parser.add_argument("-e", "--engine", default=None,
-                        help="Motor: auto|multi|google|duckduckgo|bing|searx|brave|mojeek|yahoo|startpage|ecosia|yandex|qwant|wiby (varsayilan: auto)")
+                        help="Motor: quality|auto|multi|google|duckduckgo|bing|searx|brave|mojeek|yahoo|startpage|ecosia|yandex|qwant|wiby (varsayilan: quality)")
+    parser.add_argument("--quality-top", type=int, default=None, metavar="N",
+                        help="quality modunda ilk tierde sorgulanacak motor sayisi (varsayilan: 4)")
     parser.add_argument("--multi-engines", default=None, metavar="LISTE",
                         help="multi modunda sorgulanacak motorlar (virgulle; ornek: duckduckgo,brave,mojeek,searx)")
     parser.add_argument("--exclude-domain", action="append", default=None, metavar="ALANADI",
@@ -148,6 +151,7 @@ def build_context(args: argparse.Namespace) -> Ctx:
         ("engine", "general.engine"), ("pages", "general.pages"), ("workers", "general.workers"),
         ("timeout", "general.timeout"), ("delay", "general.delay"), ("proxy", "general.proxy"),
         ("limit_per_query", "general.limit_per_query"), ("min_results", "general.min_results"),
+        ("quality_top", "general.quality_top_n"),
     ]:
         value = getattr(args, attr, None)
         if value is not None:
@@ -183,7 +187,7 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
     if raw_sources:
         deep_sources = [s.strip().lower() for s in str(raw_sources).split(",") if s.strip()]
     return {
-        "engine": cfg.get("general.engine", "auto") or "auto",
+        "engine": cfg.get("general.engine", "quality") or "quality",
         "pages": int(cfg.get("general.pages", 1) or 1),
         "workers": int(cfg.get("general.workers", 3) or 3),
         "limit_per_query": int(cfg.get("general.limit_per_query", 0) or 0),
@@ -695,6 +699,7 @@ def cmd_recon(args: argparse.Namespace, ctx: Ctx) -> int:
         sources=sources,
         resolve_dns=not bool(getattr(args, "no_doh", False)),
         max_dns_hosts=int(getattr(args, "max_dns_hosts", None) or 250),
+        search_subs=bool(getattr(args, "search_subs", False)),
     )
     for domain, path in zip(domains, paths):
         data = run_recon(ctx.cfg, domain, **keyword_args)
@@ -987,6 +992,8 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
         "google_cse": bool(cfg.secret("keys.google_api_key") and cfg.secret("keys.google_cx")),
         "github_token": bool(cfg.secret("keys.github_token")),
         "shodan_api_key": bool(cfg.secret("keys.shodan_api_key")),
+        "virustotal_api_key": bool(cfg.secret("keys.virustotal_api_key")),
+        "otx_api_key": bool(cfg.secret("keys.otx_api_key")),
     }
     # Internet testi
     internet = False
@@ -1038,6 +1045,46 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
         "GHDB: 'dorkhit dorks update' • Recon: 'dorkhit recon -d example.com'",
         title="Oneriler", border_style="cyan", expand=False,
     ))
+    return 0
+
+
+def cmd_engines(args: argparse.Namespace, ctx: Ctx) -> int:
+    manager = EngineManager(ctx.cfg)
+    if getattr(args, "reset", False):
+        manager.reset_stats()
+        info = manager.engine_info()
+        if args.json_output:
+            print_json({"reset": True, "stats_file": info["stats_file"]})
+        else:
+            ctx.console.print(f"[green][+] Motor guvenilirlik istatistikleri sifirlandi: {info['stats_file']}[/green]")
+        return 0
+    info = manager.engine_info()
+    if args.json_output:
+        print_json(info)
+        return 0
+    table = Table(
+        title=f"Motorlar • mod={info['engine_mode']} • quality_top_n={info['quality_top_n']}",
+        header_style="bold cyan",
+    )
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("Motor", no_wrap=True)
+    table.add_column("Skor", justify="right", no_wrap=True)
+    table.add_column("Gecmis", ratio=1)
+    table.add_column("Ort Sure", justify="right", no_wrap=True)
+    table.add_column("Cooldown", justify="right", no_wrap=True)
+    for row in info["engines"]:
+        cool = f"{row['cooldown']} sn" if row["cooldown"] else "-"
+        style = "green" if row["score"] >= 70 else ("yellow" if row["score"] >= 40 else "red")
+        history = f"{row['runs']}/{row['success']}/{row['empty']}/{row['blocked']}/{row['errors']}"
+        table.add_row(
+            str(row["rank"]), row["engine"], f"[{style}]{row['score']:.1f}[/{style}]",
+            history, f"{row['avg_elapsed']:.2f} sn" if row["runs"] else "-", cool,
+        )
+    ctx.console.print(table)
+    ctx.console.print(f"[dim]Siralama: {' > '.join(info['ranking'])}[/dim]")
+    ctx.console.print("[dim]Gecmis sutunu: calisma/basarili/bos/engel/hata • "
+                      "'quality' ilk tierde en yuksek puanli motorlari paralel sorgular, sonuc yoksa alt tierlere duser.[/dim]")
+    ctx.console.print(f"[dim]Istatistik dosyasi: {info['stats_file']}[/dim]")
     return 0
 
 
@@ -1202,7 +1249,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--brute", action="store_true", help="Kelime listesi ile aktif alt alan adi brute-force (DoH)")
     p.add_argument("--wordlist", default=None, metavar="DOSYA", help="Brute-force kelime listesi (varsayilan: yerlesik liste)")
     p.add_argument("--sources", default=None, metavar="LISTE",
-                   help="Pasif kaynaklar: certspotter,crtsh,hackertarget,rapiddns,urlscan,wayback (varsayilan: hepsi)")
+                   help="Pasif kaynaklar: certspotter,crtsh,hackertarget,rapiddns,urlscan,wayback,subdomaincenter,commoncrawl,virustotal,otx,shodan veya all")
+    p.add_argument("--search-subs", action="store_true",
+                   help="Arama motoru dork'lariyla da (site:*.domain) alt alan adi topla (yavas olabilir)")
     p.add_argument("--workers", type=int, default=8, help="Paralel HTTP/brute is parcacigi (varsayilan: 8)")
     p.add_argument("--timeout", type=float, default=None, help="Zaman asimi (saniye)")
     p.add_argument("--max-hosts", type=int, default=0, help="HTTP ile taranacak en fazla host (0=sinirsiz)")
@@ -1217,7 +1266,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-f", "--file", default=None, metavar="DOSYA", help="Hedef alan adi listesi dosyasi")
     p.add_argument("--brute", action="store_true", help="Kelime listesi ile aktif brute-force (DoH)")
     p.add_argument("--wordlist", default=None, metavar="DOSYA", help="Brute-force kelime listesi")
-    p.add_argument("--sources", default=None, metavar="LISTE", help="Pasif kaynaklar (virgulle)")
+    p.add_argument("--sources", default=None, metavar="LISTE",
+                   help="Pasif kaynaklar: certspotter,crtsh,hackertarget,rapiddns,urlscan,wayback,subdomaincenter,commoncrawl,virustotal,otx,shodan veya all")
+    p.add_argument("--search-subs", action="store_true", help="Arama motoru dork'lariyla da alt alan adi topla")
     p.add_argument("--no-doh", action="store_true", help="DoH DNS cozumlemesini atla")
     p.add_argument("--workers", type=int, default=16, help="Brute-force paralellik (varsayilan: 16)")
     p.add_argument("--timeout", type=float, default=None, help="Zaman asimi (saniye)")
@@ -1300,6 +1351,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--json", dest="json_output", action="store_true")
     sp.set_defaults(func=cmd_sites)
     p.set_defaults(func=lambda args, ctx: (p.print_help(), 0)[1])
+
+    # engines
+    p = new_sub("engines", "Motor guvenilirlik puanlari, gecmis istatistikler ve kalite siralamasi")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.add_argument("--reset", action="store_true", help="Guvenilirlik istatistiklerini sifirla")
+    p.set_defaults(func=cmd_engines)
 
     # doctor
     p = new_sub("doctor", "Sistem, bagimlilik, API anahtari ve motor saglik kontrolu")

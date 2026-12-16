@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from ..config import Config
@@ -55,6 +57,14 @@ AUTO_NO_GOOGLE = [
     "startpage", "ecosia", "yandex", "qwant", "wiby", "google",
 ]
 MULTI_NAMES = {"multi", "all", "fanout", "hepsi", "birlestir", "combine"}
+QUALITY_NAMES = {"quality", "kalite", "best", "smart"}
+# Sifir gecmis varken motorlarin baslangic guven puanlari (quality motor secimi icin).
+ENGINE_PRIORS = {
+    "google": 85.0, "duckduckgo": 90.0, "bing": 85.0, "searx": 80.0, "brave": 78.0,
+    "mojeek": 72.0, "yahoo": 68.0, "startpage": 60.0, "ecosia": 58.0, "yandex": 55.0,
+    "qwant": 50.0, "wiby": 45.0,
+}
+STATS_FIELDS = ("runs", "success", "empty", "blocked", "errors", "results", "total_elapsed", "last_blocked", "last_success")
 ENGINE_ALIASES = {
     "ddg": "duckduckgo", "duck": "duckduckgo", "duckduckgo": "duckduckgo",
     "searxng": "searx", "searx": "searx",
@@ -113,6 +123,140 @@ class EngineManager:
         self._deep_cooldowns: dict[str, float] = {}
         self._deep_cooldown_seconds = float(config.get("general.deep_cooldown", 300) or 300)
         self._engine_lock = threading.Lock()
+        self._stats_path = Path(config.cache_dir) / "engine_stats.json"
+        self._stats_lock = threading.Lock()
+        self._stats: dict[str, dict[str, float]] = self._load_stats()
+
+    # -- motor guvenilirlik istatistikleri (quality profili) -------------
+    def _load_stats(self) -> dict[str, dict[str, float]]:
+        try:
+            if self._stats_path.exists():
+                raw = json.loads(self._stats_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    out: dict[str, dict[str, float]] = {}
+                    for name, row in raw.items():
+                        if name in ENGINE_CLASSES and isinstance(row, dict):
+                            out[name] = {k: (float(row.get(k, 0.0) or 0.0)) for k in STATS_FIELDS}
+                    return out
+        except (OSError, ValueError, TypeError):
+            pass
+        return {}
+
+    def save_stats(self) -> None:
+        try:
+            with self._stats_lock:
+                payload = json.dumps(self._stats, ensure_ascii=False, indent=1, sort_keys=True)
+            self._stats_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._stats_path.with_suffix(".tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            tmp.replace(self._stats_path)
+        except OSError:
+            pass
+
+    def update_engine_stats(self, name: str, *, results_count: int = 0, blocked: bool = False,
+                            error: bool = False, empty: bool = False, elapsed: float = 0.0) -> None:
+        """Bir motor calistirmasinin sonucunu istatistiklere isler (quality siralamasi icin)."""
+        name = normalize_engine_name(name)
+        if name not in ENGINE_CLASSES:
+            return
+        now = time.time()
+        with self._stats_lock:
+            row = self._stats.setdefault(name, {k: 0.0 for k in STATS_FIELDS})
+            row["runs"] = row.get("runs", 0.0) + 1.0
+            row["total_elapsed"] = row.get("total_elapsed", 0.0) + max(0.0, float(elapsed or 0.0))
+            if results_count > 0:
+                row["success"] = row.get("success", 0.0) + 1.0
+                row["results"] = row.get("results", 0.0) + float(results_count)
+                row["last_success"] = now
+            if blocked:
+                row["blocked"] = row.get("blocked", 0.0) + 1.0
+                row["last_blocked"] = now
+            if error:
+                row["errors"] = row.get("errors", 0.0) + 1.0
+            if empty and not blocked and not error and results_count <= 0:
+                row["empty"] = row.get("empty", 0.0) + 1.0
+
+    def reset_stats(self) -> None:
+        with self._stats_lock:
+            self._stats.clear()
+        try:
+            if self._stats_path.exists():
+                self._stats_path.unlink()
+        except OSError:
+            pass
+
+    def _prior_for(self, name: str) -> float:
+        if name == "google" and not self.google_ready():
+            return 40.0
+        return float(ENGINE_PRIORS.get(name, 50.0))
+
+    def quality_scores(self) -> dict[str, float]:
+        """Motor basina 0-100 guvenilirlik puani: basari, engel/hata orani, hiz ve gecmis."""
+        now = time.monotonic()
+        with self._stats_lock:
+            stats = {k: dict(v) for k, v in self._stats.items()}
+        with self._cooldown_lock:
+            cooldowns = dict(self._cooldowns)
+        scores: dict[str, float] = {}
+        for name in ENGINE_CLASSES:
+            prior = self._prior_for(name)
+            st = stats.get(name) or {}
+            runs = float(st.get("runs", 0.0) or 0.0)
+            if runs <= 0:
+                score = prior
+            else:
+                success = float(st.get("success", 0.0))
+                blocked = float(st.get("blocked", 0.0))
+                errors = float(st.get("errors", 0.0))
+                empty = float(st.get("empty", 0.0))
+                success_rate = (success + 1.0) / (runs + 2.0)
+                reliability = (success - 0.85 * blocked - 0.70 * errors - 0.15 * empty) / runs
+                avg_time = float(st.get("total_elapsed", 0.0)) / runs
+                time_factor = max(0.0, 1.0 - min(avg_time, 20.0) / 25.0)
+                score = 100.0 * (0.65 * reliability + 0.20 * success_rate + 0.15 * time_factor) + 0.10 * prior
+            if cooldowns.get(name, 0.0) > now:
+                score -= 40.0
+            scores[name] = round(max(0.0, min(130.0, score)), 2)
+        return scores
+
+    def quality_ranking(self) -> list[str]:
+        scores = self.quality_scores()
+        order = {name: i for i, name in enumerate(AUTO_ORDER)}
+        return sorted(ENGINE_CLASSES, key=lambda n: (-scores.get(n, 0.0), order.get(n, 99), n))
+
+    def engine_info(self) -> dict[str, Any]:
+        scores = self.quality_scores()
+        ranking = self.quality_ranking()
+        now = time.monotonic()
+        with self._stats_lock:
+            stats = {k: dict(v) for k, v in self._stats.items()}
+        with self._cooldown_lock:
+            cooldowns = dict(self._cooldowns)
+        rows: list[dict[str, Any]] = []
+        for name in AUTO_ORDER:
+            st = stats.get(name) or {}
+            runs = int(st.get("runs", 0) or 0)
+            avg = (float(st.get("total_elapsed", 0) or 0) / runs) if runs else 0.0
+            rows.append({
+                "engine": name,
+                "rank": ranking.index(name) + 1,
+                "score": scores.get(name, 0.0),
+                "runs": runs,
+                "success": int(st.get("success", 0) or 0),
+                "empty": int(st.get("empty", 0) or 0),
+                "blocked": int(st.get("blocked", 0) or 0),
+                "errors": int(st.get("errors", 0) or 0),
+                "results": int(st.get("results", 0) or 0),
+                "avg_elapsed": round(avg, 2),
+                "cooldown": max(0, int(cooldowns.get(name, 0.0) - now)),
+            })
+        return {
+            "engine_mode": self.config.get("general.engine", "quality"),
+            "quality_top_n": int(self.config.get("general.quality_top_n", 4) or 4),
+            "ranking": ranking,
+            "stats_file": str(self._stats_path),
+            "engines": rows,
+        }
 
     def get_engine(self, name: str) -> BaseEngine:
         name = normalize_engine_name(name)
@@ -148,8 +292,13 @@ class EngineManager:
     def is_multi(self, engine: str | None) -> bool:
         return (engine or "").strip().lower() in MULTI_NAMES
 
+    def is_quality(self, engine: str | None) -> bool:
+        return (engine or "").strip().lower() in QUALITY_NAMES
+
     def resolve_chain(self, engine: str | None = "auto", fallback: bool = True) -> list[str]:
         name = (engine or "auto").strip().lower()
+        if name in QUALITY_NAMES:
+            return self.quality_ranking()
         if name in MULTI_NAMES:
             return self.multi_engine_names()
         if name in ("auto", ""):
@@ -158,7 +307,7 @@ class EngineManager:
                 return [order[0]]
             return order
         if name not in ENGINE_ALIASES and name not in ENGINE_CLASSES:
-            raise ValueError(f"Bilinmeyen motor: {engine}. Gecerli motorlar: auto, multi, {', '.join(ENGINE_CLASSES)}")
+            raise ValueError(f"Bilinmeyen motor: {engine}. Gecerli motorlar: quality, auto, multi, {', '.join(ENGINE_CLASSES)}")
         canonical = normalize_engine_name(name)
         if not fallback:
             return [canonical]
@@ -171,6 +320,7 @@ class EngineManager:
     # -- tek motor calistirma (thread-safe) ------------------------------
     def _run_engine(self, engine_name: str, query: str, pages: int, limit: int,
                     respect_cooldown: bool = True) -> _EngineRun:
+        started = time.monotonic()
         run = _EngineRun(engine=engine_name)
 
         def note(kind: str, message: str) -> None:
@@ -188,6 +338,7 @@ class EngineManager:
         except Exception as exc:
             run.errors.append(f"{engine_name}: {exc}")
             note("error", f"motor baslatilamadi: {exc}")
+            self.update_engine_stats(engine_name, error=True, elapsed=time.monotonic() - started)
             return run
 
         local: dict[str, SearchResult] = {}
@@ -241,11 +392,20 @@ class EngineManager:
             if len(relevant) < 5 or added_this_page == 0:
                 break
         run.results = ordered
+        elapsed = time.monotonic() - started
+        self.update_engine_stats(
+            engine_name,
+            results_count=len(ordered),
+            blocked=run.blocked,
+            error=bool(run.errors and not ordered and not run.blocked),
+            empty=(not ordered and not run.blocked and not run.errors),
+            elapsed=elapsed,
+        )
         if ordered:
             note("info", f"{len(ordered)} sonuc")
         return run
 
-    # -- tek sorgu: zincir veya multi fan-out ----------------------------
+    # -- tek sorgu: zincir, multi fan-out veya quality -------------------
     def search_chain(
         self,
         query: str,
@@ -258,6 +418,7 @@ class EngineManager:
     ) -> ChainResult:
         started = time.monotonic()
         multi = self.is_multi(engine)
+        quality = self.is_quality(engine)
         chain = self.resolve_chain(engine, fallback=allow_fallback)
         out = ChainResult(query=query)
         pages = max(1, int(pages or 1))
@@ -271,6 +432,10 @@ class EngineManager:
                 except Exception:
                     pass
 
+        if quality:
+            self._search_quality(query, chain, pages, limit, allow_fallback, out, emit)
+            out.elapsed = time.monotonic() - started
+            return out
         if multi:
             self._search_multi(query, chain, pages, limit, out, emit)
             out.elapsed = time.monotonic() - started
@@ -295,6 +460,31 @@ class EngineManager:
                 break
         out.elapsed = time.monotonic() - started
         return out
+
+    def _search_quality(self, query: str, ranked: list[str], pages: int, limit: int,
+                        allow_fallback: bool, out: ChainResult,
+                        emit: Callable[[str, str, str], None]) -> None:
+        """Guvenilirlik puani en yuksek motorlari fan-out ile dener; sonuc yoksa alt tierlere duser."""
+        if not ranked:
+            return
+        top_n = max(1, int(self.config.get("general.quality_top_n", 4) or 4))
+        scores = self.quality_scores()
+        preview = ", ".join(f"{name}({int(scores.get(name, 0))})" for name in ranked[:max(top_n, 5)])
+        emit("quality", "info", f"kalite siralamasi: {preview}")
+        if not allow_fallback:
+            tiers = [ranked[:1]]
+        else:
+            tiers = [ranked[i:i + top_n] for i in range(0, len(ranked), top_n)]
+        for tier_index, tier in enumerate(tiers):
+            if not tier:
+                continue
+            if tier_index > 0:
+                emit("quality", "fallback", f"ust tier sonuc vermedi; sonraki motorlar deneniyor: {', '.join(tier)}")
+            else:
+                emit("quality", "info", f"secilen motorlar: {', '.join(tier)}")
+            self._search_multi(query, tier, pages, limit, out, emit)
+            if out.results:
+                return
 
     def _search_multi(self, query: str, chain: list[str], pages: int, limit: int,
                       out: ChainResult, emit: Callable[[str, str, str], None]) -> None:
@@ -465,7 +655,8 @@ def _code_search_term(query: str, target: str | None = None) -> str:
 
 __all__ = [
     "BaseEngine", "EngineManager", "ChainEvent", "ChainResult", "ENGINE_CLASSES", "AUTO_ORDER",
-    "AUTO_NO_GOOGLE", "MULTI_NAMES", "HttpClient", "GoogleEngine", "DuckDuckGoEngine", "BingEngine",
+    "AUTO_NO_GOOGLE", "MULTI_NAMES", "QUALITY_NAMES", "ENGINE_PRIORS", "HttpClient",
+    "GoogleEngine", "DuckDuckGoEngine", "BingEngine",
     "SearXNGEngine", "BraveEngine", "MojeekEngine", "YahooEngine", "StartpageEngine", "EcosiaEngine",
     "YandexEngine", "QwantEngine", "WibyEngine", "SourceResponse", "discover_instances",
     "wayback_search", "commoncrawl_search", "urlscan_search", "grep_app_search", "github_code_search",

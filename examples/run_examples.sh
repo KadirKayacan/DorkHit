@@ -18,8 +18,10 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 # 5) SiteDorks tarzi arama (once kuru calistirma)
 "$DORKHIT" sitescan -q '"password" filetype:pdf' --sites cloud,dev,paste --dry-run
 
-# 6) Recon
-"$DORKHIT" recon -d example.com --no-shodan -o recon.json
+# 6) Recon (coklu kaynak alt alan adi + DoH + brute + teknoloji)
+"$DORKHIT" recon -d example.com --brute --no-shodan -o recon.json
+"$DORKHIT" subdomains -d example.com --sources subdomaincenter,commoncrawl,certspotter --json
+"$DORKHIT" engines
 
 # 7) Son raporu HTML olarak disa aktar
 "$DORKHIT" report last -f html -o rapor.html
