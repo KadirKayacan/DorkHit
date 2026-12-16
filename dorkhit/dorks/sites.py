@@ -1,4 +1,4 @@
-"""SiteDorks tarzi hazir site koleksiyonlari ve CSV ice aktarma."""
+"""SiteDorks-style site collections and CSV import helpers."""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def category_names() -> list[str]:
 
 
 def get_sites(categories: list[str] | None = None, extra_sites: list[str] | None = None) -> list[str]:
-    """Istenen kategorilerdeki (bos ise tumu) tekil site listesini dondurur."""
+    """Returns a deduplicated site list for the given categories (empty = all)."""
     out: list[str] = []
     seen: set[str] = set()
 
@@ -114,7 +114,7 @@ def get_sites(categories: list[str] | None = None, extra_sites: list[str] | None
 
 
 def load_sites_file(path: str | Path) -> list[tuple[str, str]]:
-    """CSV (domain,kategori) veya satir bazli metin dosyasindan siteleri okur."""
+    """Reads sites from a CSV (domain,category) or plain-line text file."""
     file_path = Path(path).expanduser()
     if not file_path.exists():
         raise FileNotFoundError(f"Site dosyasi bulunamadi: {file_path}")
@@ -131,7 +131,7 @@ def load_sites_file(path: str | Path) -> list[tuple[str, str]]:
             domain = row[0].strip().lower()
             category = row[1].strip().lower() if len(row) > 1 and row[1].strip() else "custom"
             if not domain or " " in domain:
-                # Baslik satiri veya aciklama olabilir
+                # Might be a header row or comment
                 continue
             if domain not in seen:
                 seen.add(domain)
@@ -149,7 +149,7 @@ def load_sites_file(path: str | Path) -> list[tuple[str, str]]:
 
 
 def load_sitedorks_csv(path: str | Path) -> dict[str, list[str]]:
-    """sitedorks WorldWide.csv formatindan kategori -> domain haritasi uretir."""
+    """Builds a category -> domains map from a sitedorks WorldWide.csv file."""
     result: dict[str, list[str]] = {}
     for domain, category in load_sites_file(path):
         result.setdefault(category or "custom", []).append(domain)
@@ -157,7 +157,7 @@ def load_sitedorks_csv(path: str | Path) -> dict[str, list[str]]:
 
 
 def fetch_sitedorks(dest: Path, timeout: float = 25.0) -> int:
-    """Zarcolio/sitedorks WorldWide.csv dosyasini indirir (GPL-3.0, veri listesi)."""
+    """Downloads the Zarcolio/sitedorks WorldWide.csv data list (GPL-3.0)."""
     import requests
 
     response = requests.get(SITEDORKS_URL, timeout=timeout, headers={"User-Agent": "DorkHit/1.0"})

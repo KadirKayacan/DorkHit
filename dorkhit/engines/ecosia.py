@@ -1,4 +1,4 @@
-"""Ecosia (Bing altyapili) HTML motoru."""
+"""Ecosia (Bing-powered) HTML engine."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def parse_ecosia_html(html_text: str) -> list[dict[str, str]]:
         seen.add(href)
         out.append({"url": href, "title": title, "snippet": snippet[:340]})
     if not out:
-        # Eski/yedek yapi: dogrudan result__link baglantilari
+        # Legacy/fallback markup: direct result__link anchors
         for anchor in root.find_all("a", class_="result__link"):
             href = anchor.get("href") or ""
             if not href.startswith("http") or href in seen or is_search_engine_url(href):
@@ -86,7 +86,7 @@ class EcosiaEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(1.5, self.http.delay), rate_key="ecosia",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Ecosia ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Ecosia network error: {exc}", started=started, route="html")
         text = response.text or ""
         reason = detect_block_reason(text, str(response.url), response.status_code)
         if reason:

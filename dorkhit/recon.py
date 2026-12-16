@@ -1,4 +1,4 @@
-"""Hedef kesfi (recon): alt alan adlari, DNS kayitlari, canli hostlar, teknoloji ve Shodan InternetDB."""
+"""Target recon: subdomains, DNS records, live hosts, technology stack and Shodan InternetDB."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .utils import beautiful_host, normalize_domain
 
 
 def _cfg_secret(config: Any, key: str) -> str:
-    """Config.secret varsa onu, yoksa config.get('keys.<key>_api_key') / ortam degiskenini kullanir."""
+    """Reads Config.secret when available, otherwise config.get or an environment variable."""
     candidates = (f"keys.{key}_api_key", f"keys.{key}")
     try:
         if hasattr(config, "secret"):
@@ -38,12 +38,12 @@ def _cfg_secret(config: Any, key: str) -> str:
 
 
 def _search_subdomains(config: Config, domain: str, limit: int = 50) -> tuple[list[str], str]:
-    """Arama motoru dork'lari ile `*.domain` hostlarini toplar (site:*.domain -site:www...)."""
+    """Collects `*.domain` hosts using search-engine dorks (site:*.domain -site:www...)."""
     try:
         from .engines import EngineManager
         manager = EngineManager(config)
     except Exception as exc:
-        return [], f"arama motoru baslatilamadi: {type(exc).__name__}: {exc}"[:120]
+        return [], f"could not start search engine: {type(exc).__name__}: {exc}"[:120]
     query = f"site:*.{domain} -site:www.{domain} -site:{domain}"
     try:
         result = manager.search_chain(query, engine="multi", pages=1, limit=limit, allow_fallback=True)
@@ -52,7 +52,7 @@ def _search_subdomains(config: Config, domain: str, limit: int = 50) -> tuple[li
         except Exception:
             pass
     except Exception as exc:
-        return [], f"arama hatasi: {type(exc).__name__}: {exc}"[:120]
+        return [], f"search error: {type(exc).__name__}: {exc}"[:120]
     hosts: set[str] = set()
     for item in result.results:
         candidates = [item.domain, beautiful_host(item.url)]
@@ -60,8 +60,42 @@ def _search_subdomains(config: Config, domain: str, limit: int = 50) -> tuple[li
             host = str(host or "").lower().strip(".")
             if host and host != domain and host.endswith("." + domain):
                 hosts.add(host)
-    note = "" if hosts else "arama sonuclarinda alt alan adi bulunamadi"
+    note = "" if hosts else "no subdomains found in search results"
     return sorted(hosts), note
+
+
+def _tls_info(host: str, timeout: float = 5.0) -> dict[str, Any]:
+    """Inspects the TLS certificate of host:443 (issuer, subject, expiry days, SAN count)."""
+    import socket
+    import ssl
+    from datetime import datetime, timezone
+
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, 443), timeout=min(timeout, 5.0)) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cert = ssock.getpeercert() or {}
+        if not cert:
+            return {}
+        issuer = {k: v for rdn in cert.get("issuer", ()) for k, v in rdn}
+        subject = {k: v for rdn in cert.get("subject", ()) for k, v in rdn}
+        not_after = str(cert.get("notAfter") or "")
+        days_left: int | None = None
+        if not_after:
+            try:
+                expires = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                days_left = int((expires - datetime.now(timezone.utc)).days)
+            except ValueError:
+                days_left = None
+        return {
+            "issuer": issuer.get("organizationName") or issuer.get("commonName") or "",
+            "subject": subject.get("commonName") or "",
+            "not_after": not_after,
+            "days_left": days_left,
+            "san_count": len(cert.get("subjectAltName") or ()),
+        }
+    except Exception:
+        return {}
 
 
 def _probe(host: str, timeout: float, insecure: bool, meta: dict[str, Any] | None = None,
@@ -86,6 +120,8 @@ def _probe(host: str, timeout: float, insecure: bool, meta: dict[str, Any] | Non
                 "server": info.get("server", ""),
                 "tech": info.get("tech") or [],
                 "content_type": info.get("content_type", ""),
+                "security_headers": info.get("security_headers") or {},
+                "tls": _tls_info(host, timeout=timeout) if url.startswith("https://") else {},
                 "takeover_candidate": bool(meta.get("takeover_candidate")),
                 "takeover_service": meta.get("takeover_service") or "",
                 "error": "",
@@ -104,9 +140,11 @@ def _probe(host: str, timeout: float, insecure: bool, meta: dict[str, Any] | Non
         "server": last.get("server", ""),
         "tech": last.get("tech") or [],
         "content_type": last.get("content_type", ""),
+        "security_headers": last.get("security_headers") or {},
+        "tls": {},
         "takeover_candidate": bool(meta.get("takeover_candidate")),
         "takeover_service": meta.get("takeover_service") or "",
-        "error": last.get("error", "yanit yok"),
+        "error": last.get("error", "no response"),
         "elapsed": last.get("elapsed", 0.0),
     }
 
@@ -127,7 +165,7 @@ def run_recon(
     max_dns_hosts: int = 250,
     search_subs: bool = False,
 ) -> dict[str, Any]:
-    """Domain etrafinda pasif/aktif alt alan adi, DNS, canli host ve IP zenginlestirmesi calistirir."""
+    """Runs passive/active subdomain, DNS, live host and IP enrichment for a domain."""
     started = time.monotonic()
     domain = normalize_domain(domain)
     result: dict[str, Any] = {
@@ -149,7 +187,7 @@ def run_recon(
         "live_count": 0,
     }
     if not domain:
-        result["notes"].append("Gecersiz alan adi")
+        result["notes"].append("Invalid domain")
         result["elapsed"] = round(time.monotonic() - started, 2)
         return result
 
@@ -188,13 +226,13 @@ def run_recon(
     if enumeration.get("subdomain_notes"):
         result["notes"].append(enumeration["subdomain_notes"])
     if result["subdomain_count"] == 0:
-        result["notes"].append("Pasif kaynaklardan alt alan adi gelmedi.")
+        result["notes"].append("No subdomains were found by passive sources.")
 
     if not live:
         result["elapsed"] = round(time.monotonic() - started, 2)
         return result
 
-    # Apex + bulunan alt alan adlari (apex her zaman ilk sirada denenir)
+    # Apex + discovered subdomains (apex is always probed first)
     details = {d["host"]: d for d in result.get("subdomain_details") or []}
     hosts_to_probe = [domain] + [h for h in result.get("subdomains") or [] if h != domain]
     if max_hosts and max_hosts > 0:
@@ -214,7 +252,7 @@ def run_recon(
                 probed.append({"host": host, "url": "", "ip": "", "ips": [], "cnames": [], "sources": [],
                                "status_code": None, "page_title": "", "server": "", "tech": [], "content_type": "",
                                "takeover_candidate": False, "takeover_service": "", "error": str(exc), "elapsed": 0.0})
-    # Apex once, sonra bulunanlar alfabetik
+    # Apex first, then the rest alphabetically
     probed.sort(key=lambda item: (item.get("host") != domain, item.get("host", "")))
     result["hosts"] = probed
     result["live_count"] = sum(1 for item in probed if item.get("status_code"))

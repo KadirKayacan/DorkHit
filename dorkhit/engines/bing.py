@@ -1,4 +1,4 @@
-"""Bing motoru: RSS (en az bot savunan yuzey) ve HTML yedegi."""
+"""Bing engine: RSS first (least bot-defended surface) with an HTML fallback."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ class BingEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=self.min_interval, rate_key="bing",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Bing ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Bing network error: {exc}", started=started, route="html")
         text = response.text or ""
         reason = detect_block_reason(text, str(response.url), response.status_code)
         if reason:

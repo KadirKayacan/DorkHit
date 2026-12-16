@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dorkhit"
-version = "1.2.0"
-description = "DorkHit - Cok katmanli, coklu motorlu ve arsiv destekli gelismis OSINT / dorking araci"
+version = "1.3.0"
+description = "DorkHit - Advanced Google Dorking & OSINT Suite"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "DorkHit" }]
+authors = [{ name = "kadirkayacan" }]
 keywords = ["osint", "dorking", "google-dorks", "bugbounty", "recon", "search"]
 classifiers = [
     "Environment :: Console",

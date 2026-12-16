@@ -1,7 +1,7 @@
 """DuckDuckGo motoru: vqd + lite POST akisi (202 anomaly duvarini asar).
 
 Akis:
-  1) https://duckduckgo.com/?q=<sorgu>&ia=web  -> cerez + vqd token
+  1) https://duckduckgo.com/?q=<query>&ia=web  -> cookies + vqd token
   2) https://lite.duckduckgo.com/lite/ POST {q, vqd, kl} -> temiz HTML sonuclar
   3) Sonraki sayfalar HTML'deki 'next page' formunun gizli alanlariyla POST edilir.
 """
@@ -37,7 +37,7 @@ def _ddg_block_reason(text: str, status: int, url: str = "") -> str:
 
 
 def parse_ddg_lite(html_text: str) -> list[dict[str, str]]:
-    """DDG lite HTML'inden sonuclari cikarir."""
+    """Extracts results from DuckDuckGo lite HTML."""
     if not html_text:
         return []
     root = parse_html(html_text)
@@ -68,7 +68,7 @@ def parse_ddg_lite(html_text: str) -> list[dict[str, str]]:
 
 
 def parse_ddg_next_form(html_text: str) -> dict[str, str]:
-    """Sonraki sayfa formunun gizli alanlarini dondurur; yoksa bos sozluk."""
+    """Returns hidden fields of the next-page form, or an empty dict."""
     if not html_text:
         return {}
     root = parse_html(html_text)
@@ -102,7 +102,7 @@ class DuckDuckGoEngine(BaseEngine):
         self._next_forms: dict[str, dict[str, str]] = {}
         self._vqd: dict[str, str] = {}
         self._lock = threading.Lock()
-        # DDG anomali duvarina karsi daha temkinli bekleme
+        # More cautious delays against the DDG anomaly wall
         self.min_interval = max(2.0, float(config.get("general.delay", 1.5) or 1.0))
 
     # -- akis ------------------------------------------------------------
@@ -155,7 +155,7 @@ class DuckDuckGoEngine(BaseEngine):
                     form = dict(self._next_forms.get(query) or {})
                     cached_vqd = self._vqd.get(query, "")
                 if not form:
-                    # Onceki sayfa yok / son sayfa: bos sonuc doner, zincir gereksiz yere zorlanmaz.
+                    # No previous page / last page: return empty without forcing the chain.
                     return self.make_response(query, page, results=[], started=started, route="lite")
                 if cached_vqd and "vqd" not in form:
                     form["vqd"] = cached_vqd
@@ -181,7 +181,7 @@ class DuckDuckGoEngine(BaseEngine):
 
             reason = _ddg_block_reason(text, status, final_url)
             if reason:
-                # Bir kez daha taze akis denemesi (sayfa > 0 icin)
+                # One more fresh-flow attempt (for page > 0)
                 if page > 0:
                     with self._lock:
                         self._next_forms.pop(query, None)
@@ -198,7 +198,7 @@ class DuckDuckGoEngine(BaseEngine):
                 if vqd:
                     self._vqd[query] = vqd
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"DuckDuckGo ag hatasi: {exc}", started=started, route="lite")
+            return self.make_response(query, page, error=f"DuckDuckGo network error: {exc}", started=started, route="lite")
 
         results: list[SearchResult] = []
         seen: set[str] = set()

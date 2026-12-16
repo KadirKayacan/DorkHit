@@ -1,8 +1,8 @@
-# Zorunlu
+# Required
 requests>=2.31
 rich>=13.0
 
-# Opsiyonel (isterseniz kurun):
-# playwright>=1.40          -> Google'in JS duvarini gercek tarayici ile asmak icin
-# curl_cffi>=0.7            -> TLS parmak izi taklidi (Google/Brave vb. icin daha az blok)
-# PySocks>=1.7              -> SOCKS5 proxy destegi
+# Optional extras:
+# playwright>=1.40          -> real browser for Google JS walls
+# curl_cffi>=0.7            -> TLS fingerprint impersonation (Google/Brave etc.)
+# PySocks>=1.7              -> SOCKS5 proxy support

@@ -68,7 +68,7 @@ class QualityEngineTests(unittest.TestCase):
         self.assertEqual(ranking[0], "bing")
         self.assertGreater(scores["bing"], scores["duckduckgo"])
         self.assertLess(scores["duckduckgo"], 90.0)
-        self.assertLess(scores["wiby"], scores["bing"])  # hic calismamis motor prior'da kalir
+        self.assertLess(scores["wiby"], scores["bing"])  # an unused engine stays at its prior
 
     def test_quality_mode_uses_top_engine(self):
         self.cfg.set("general.quality_top_n", 1)
@@ -83,7 +83,7 @@ class QualityEngineTests(unittest.TestCase):
         self.assertEqual(result.engines_used, ["bing"])
         self.assertEqual(len(bing.calls), 1)
         self.assertEqual(len(ddg.calls), 0)
-        self.assertTrue(any(e.engine == "quality" and "secilen motorlar: bing" in e.message for e in result.events))
+        self.assertTrue(any(e.engine == "quality" and "selected engines: bing" in e.message for e in result.events))
         self.assertTrue(any(e.engine == "multi" and "bing" in e.message for e in result.events))
 
     def test_quality_falls_back_to_next_tier(self):
@@ -125,7 +125,7 @@ class QualityEngineTests(unittest.TestCase):
     def test_blocked_stats_and_cooldown_penalty(self):
         self.manager.update_engine_stats("brave", blocked=True, elapsed=0.5)
         blocked_score = self.manager.quality_scores()["brave"]
-        self.assertEqual(blocked_score, 0.0)  # tamamen engellenen motor tabana duser
+        self.assertEqual(blocked_score, 0.0)  # a fully blocked engine drops to the floor
         for _ in range(2):
             self.manager.update_engine_stats("brave", results_count=2, elapsed=0.2)
         base = self.manager.quality_scores()["brave"]

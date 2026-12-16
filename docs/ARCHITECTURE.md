@@ -1,215 +1,120 @@
-# DorkHit Mimarisi
+# DorkHit Architecture
 
-Bu belge DorkHit'in iç yapısını, bir sorgunun uçtan uca nasıl işlendiğini ve yeni bir motor/kaynak eklemeyi anlatır.
+DorkHit v1.3.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
-## 1. Genel akış
+This document explains how a query flows through DorkHit and how to extend it.
+
+## 1. Flow overview
 
 ```
-                 ┌──────────────────────────────┐
-                 │  CLI / TUI / Web             │
-                 │  cli.py / tui.py / web.py    │
-                 └──────────────┬───────────────┘
-                                │  QueryItem listesi + RunOptions
-                                ▼
-                 ┌──────────────────────────────┐
-                 │  Scanner (scanner.py)        │
-                 │  ThreadPoolExecutor          │
-                 │  --deep  --smart  --verify   │
-                 │  resume / rapor tetikleme    │
-                 └───────┬──────────────┬───────┘
-                         │              │
-             ┌───────────▼────┐   ┌─────▼─────────────────────────┐
-             │ EngineManager  │   │ Deep kaynaklar (indexes.py)   │
-             │ search_chain() │   │ Wayback / CommonCrawl /       │
-             │ cooldown       │   │ URLScan / grep.app / GitHub   │
-             │ relevance      │   └─────┬─────────────────────────┘
-             └───┬────────┬───┘         │
-                 │        │             │
-      ┌──────────▼─┐  ┌───▼─────────┐   │
-      │ BaseEngine │  │ SearchResult │◄──┘
-      │ Google     │  │ (models.py)  │
-      │ DuckDuckGo │  └──────┬───────┘
-      │ Bing       │         │
-      │ SearXNG    │         ▼
-      │ Brave ...  │  ┌──────────────────────────────┐
-      └────────────┘  │ Storage (storage.py, SQLite) │
-                      │ scans/queries/results/events │
-                      └──────┬───────────┬───────────┘
-                             │           │
-                   ┌─────────▼──┐   ┌────▼─────────────┐
-                   │ enrich.py  │   │ report.py        │
-                   │ --verify   │   │ HTML/JSON/CSV/MD │
-                   └────────────┘   └──────────────────┘
+CLI / TUI (cli.py, tui.py)
+  │  find (presets + plain filters) | search | scan | sitescan
+  │  QueryItem list + RunOptions
+  ▼
+Scanner (scanner.py) ── ThreadPoolExecutor ── progress lines / resume
+  ├── EngineManager.search_chain()         (engines/__init__.py)
+  │     ├── quality mode : rank by reliability, top-N parallel tiers
+  │     ├── multi mode   : all configured engines in parallel, merge
+  │     └── auto/engine  : sequential fallback chain
+  ├── smart relaxation (query.relax_variants)
+  ├── deep sources (engines/indexes.py + EngineManager.deep_search)
+  ├── verify_result_rows (enrich.py + validate.py)
+  ├── enrich_scan_cves (cve.py -> NVD / CISA KEV / EPSS)
+  ▼
+Storage (storage.py, SQLite) → reports (report.py) → console (ui.py)
 ```
 
-## 2. Modüller
+## 2. Modules
 
-| Modül | Sorumluluk |
+| Module | Responsibility |
 |---|---|
-| `cli.py` | `argparse` komut ağacı, bağlam (`Ctx`: cfg + console) oluşturma, çıktı biçimleri (tablo/sessiz/JSON). |
-| `tui.py` | Rich tabanlı menü; aynı `Scanner`/`report`/`recon` API'lerini çağırır. |
-| `config.py` | Varsayılanlar + `~/.dorkhit/config.toml` + ortam değişkenleri; `Config.get("bolum.anahtar")`. |
-| `query.py` | Operatör tokenizer'ı, doğrulama, `extract_query_info`, şablon/scope uygulama, `expand_sites`, `relax_variants`, `generate_dorks`. |
-| `relevance.py` | `filter_relevant(results, query)`: site/negatif site/filetype/keyword kısıtlarına göre sonuç süzme. |
-| `scanner.py` | Sorgu seti üretme (çoklu hedef, `--exclude-domain`), paralel yürütme, `--smart` gevşetme, `--deep` çağrıları, doğrulama, kesme/resume, rapor tetikleme. |
-| `storage.py` | SQLite şeması ve thread-safe CRUD; URL tekilleştirme + `seen_in` birleştirme. |
-| `enrich.py` | `verify_url` (HTTP durum/başlık/sunucu/içerik tipi + teknoloji parmak izi), `verify_result_rows`, `wayback_availability`, `resolve_ip`. |
-| `subdomains.py` | Pasif alt alan adı kaynakları (certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl) + anahtarlı kaynaklar (VirusTotal, OTX, Shodan DNS) + DNS kayıt türetme + arama hostları; `DohResolver` (Google/Cloudflare), wildcard tespitli brute-force, takeover CNAME parmak izleri. |
-| `recon.py` | Alt alan adı + DoH DNS + canlı host + teknoloji + Shodan InternetDB orkestrasyonu; çoklu domain; `--search-subs` ile arama dork'larından host toplama. |
-| `web.py` | SQLite'tan her istekte taze rapor üreten `ThreadingHTTPServer`. |
-| `htmlutil.py` | Bağımlılıksız DOM çözücü (`Node`, `parse_html`); script/style metnini atar, kapanmamış etiketleri tolere eder. |
-| `utils.py` | Yönlendirme çözme (`unwrap_url`), kanonik URL, kök alan adı, proxy havuzu, `RateLimiter`, UA listesi. |
-| `models.py` | `SearchResult`, `EngineResponse`, `Dork`, `QueryItem`, `ChainEvent`, `ScanSummary`. |
-| `engines/*` | Motor uygulamaları + `EngineManager` + indeks/arşiv kaynakları. |
-| `dorks/*` | 377 yerleşik dork, GHDB/özel dosya kataloğu, site koleksiyonları. |
+| `cli.py` | Argparse command tree (find, recipes, search, scan, sitescan, build, generate, dorks, recon, subdomains, cve, report, results, scans, engines, config, sites, doctor, web, tui). Builds context (`Ctx`: cfg + console) and routes clean output. |
+| `tui.py` | English interactive menu: guided search, presets, target scans, catalog, builder, recon, CVE lookup, engines, settings. |
+| `ui.py` | Clean single-line-safe Rich Text renderers: banner (with developer credit), scan summary, numbered result blocks with verdict badges, CVE panel, recon view, history table. |
+| `config.py` | Defaults + `~/.dorkhit/config.toml` + environment variables. New keys: `nvd_api_key`, `virustotal_api_key`, `otx_api_key`; general defaults: `engine="quality"`, `quality_top_n=4`. |
+| `query.py` | Operator tokenizer/validator (`validate_query` returns English issues), `extract_query_info`, scoping (`apply_scope`, placeholder preservation for bare `www.` targets), `apply_exclusions`, `expand_sites`, `relax_variants`, `generate_dorks`, `build_query`, `operator_variants`. |
+| `recipes.py` | 14 presets (`webcams`, `city-cameras`, `exposed-secrets`, `leaked-documents`, `backup-files`, `admin-logins`, `directory-listings`, `config-files`, `databases`, `wordpress`, `iot-devices`, `cloud-buckets`, `source-code-leaks`, `login-pages`) with scope modes `auto`, `global`, `target`. `build_recipe_queries()` fills placeholders, scopes `auto` queries to the target, skips inapplicable items, validates and deduplicates. |
+| `relevance.py` | Drops results violating `site:`, `-site:`, `filetype/ext` or keyword constraints. An engine returning only noise is treated as blocked (poisoned results) and put on cooldown. |
+| `scanner.py` | Query building (catalog, search, exclusions), parallel execution, progress lines capped to terminal width, `--smart`, `--deep`, verification, CVE enrichment, report export, interrupt/resume, JSONL streaming. Default options include `cve_check=True`. |
+| `storage.py` | SQLite schema: `scans`, `queries`, `results` (unique per scan + canonical URL, metadata JSON merges `seen_in`), `events`. Thread-safe with `RLock`, WAL mode. |
+| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint (`detect_tech`), security-header presence, `assess_exposure`, CVE extraction from page text, optional Wayback availability. `verify_result_rows` runs in parallel and stores verification JSON. |
+| `validate.py` | Evidence-based exposure classifier: `detect_kind` from URL patterns and `assess_exposure` with signatures for `.env`, Git config/HEAD, SQL dumps, private keys, AWS/Google/service-account credentials, JWT/tokens in config, source maps, phpinfo, directory listings, camera streams/interfaces, API docs, actuator, login pages, soft-404/block detection. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. Secret values are never included in evidence. |
+| `cve.py` | `extract_cves`, `normalize_cve`, `is_reference_result` / `classify_context` (advisory/reference vs mention), `verify_cve` (NVD API 2.0 + CISA KEV + FIRST EPSS, 7-day cache, 24h KEV cache), `verify_cves`, `build_cve_report` (context per result, summary counts, disclaimer), `enrich_scan_cves`. |
+| `subdomains.py` | Passive sources (keyless: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl; keyed: VirusTotal, OTX, Shodan DNS), DNS-derived hosts, external `extra_hosts` (`search`), DoH resolver, wildcard-aware brute-force, takeover fingerprints, `enumerate_subdomains`. |
+| `recon.py` | Orchestrates enumeration, optional `--search-subs` (multi-engine query `site:*.domain -site:www.domain -site:domain`), live HTTP probing (`_probe`), technology detection, TLS certificate summary (`_tls_info`), Shodan InternetDB enrichment, multi-domain handling. |
+| `report.py` | `build_report_data` (stats merge saved CVEs and validation counts), exports JSON/JSONL/CSV/TXT/Markdown and a self-contained HTML report with filters, verdict badges, CVE table and developer credit. |
+| `web.py` | Live dashboard (`ThreadingHTTPServer`), routes `/`, `/api/results`, `/api/stats`. |
+| `engines/` | 12 engine implementations + `EngineManager`. `EngineManager` manages lazy engine creation, reliability statistics (`cache/engine_stats.json`), cooldowns, quality scoring/ranking multi-tier search, multi fan-out merging, deep source calls with source cooldowns, and health checks. |
+| `dorks/` | `builtin.py` (377 English dorks, 23 categories), `catalog.py` (built-in + custom files + GHDB cache/update), `sites.py` (site categories, CSV import, SiteDorks download). |
 
-## 3. Sorgu yaşam döngüsü
+## 3. Engine manager details
 
-1. **Üretim**
-   - `search`: `-q` veya stdin satırları → `QueryItem(source="manual")`.
-   - `scan`: `DorkCatalog.search(profile, category, tags, severity, source, text)` → `scope_query_items(dorks, target)` → `apply_scope` + `template_substitute`. Geçersiz (error seviyeli) sorgular atlanır, tekrarlar birleştirilir.
-   - `sitescan`: `get_sites` + `expand_sites(query, sites, batch_size)`.
-   - `generate`: `generate_dorks(keywords, filetypes, target)`.
-2. **Kayıt**: `Scanner.run` yeni taramada `scans` + `queries` satırlarını oluşturur; resume'da `reset_incomplete` ile `running` sorgular `pending`e çekilir ve yalnızca bekleyenler alınır.
-3. **Yürütme** (`_process_query`, worker thread):
-   - `manager.search_chain(query, engine, pages, limit, allow_fallback)` çağrılır.
-   - Zincirdeki her motor için sayfalar sırayla çağrılır (`engine.search(query, page, limit=10)`).
-   - Her yanıt için: engel → `blocked_engines` + cooldown; hata → `errors`; boş → sonraki motor; sonuç → `filter_relevant`; tamamen alakasızsa motor engellenmiş sayılır; kısmen alakasızsa yalnızca ilgili sonuçlar alınır.
-   - Sonuçlar `canonicalize_url` anahtarıyla birleştirilir (`merge_from` → `seen_in`).
-   - `--smart`: sonuç sayısı `min_results` altındaysa `relax_variants` ile en fazla `max_relaxed` varyant denenir; sonuçlara `relaxed_from`/`variant` yazılır.
-   - `--deep`: `deep_domain(query, target)` hedefle uyumlu bir alan adı döndürürse `manager.deep_search(...)` çağrılır. Üçüncü taraf `site:` dork'larında atlanır ve olay yazılır.
-4. **Kalıcılaştırma**: her sonuç `store.upsert_result(scan_id, query_id, result)` ile yazılır; yeni sonuçlar akış dosyasına (`--stream-jsonl`) eklenir.
-5. **Sorgu kapanışı**: `finish_query(status, engines, result_count, error, elapsed)`. Durum: motor sonuç verdiyse `done`, yalnızca engeller varsa `blocked`, aksi hâlde `done`.
-6. **Doğrulama**: `--verify` ise tarama sonunda doğrulanmamış tüm sonuçlar `verify_result_rows` ile paralel ziyaret edilir ve `update_result_verification` ile yazılır.
-7. **Rapor**: `build_report_data` istatistikleri hesaplar; `stats_json` güncellenir; `output_dir` veya `reports/scan-N` altına istenen formatlar yazılır.
+- **Thread safety**: `HttpClient` sessions are `threading.local`; `RateLimiter` locks per key; `EngineManager` protects engine creation, cooldowns and stats with locks; `_run_engine` is pure (returns a `_EngineRun`) so it can run in parallel for `multi` and `quality`.
+- **Cooldowns**: blocked reasons `captcha`, `rate_limited`, `anomaly_wall`, `challenge`, `forbidden`, `anti_bot`, or irrelevant-only results put an engine on cooldown (`engine_cooldown`, default 180 s). Deep sources use a separate cooldown (`deep_cooldown`, default 300 s) for 5xx/timeouts/rate limits.
+- **Quality scoring**: `quality_scores()` uses priors (`ENGINE_PRIORS`, Google prior lowered when no CSE keys/Playwright), then for engines with history: success rate, reliability, average time factor and active-cooldown penalty (−40). `quality_ranking()` sorts by score. `quality` search runs `quality_top_n` engines in parallel per tier and continues to lower tiers only while no results were found.
+- **Result merging**: canonical URLs (tracking parameters removed, redirects resolved) are merged; `metadata.seen_in` records every engine; longer snippets fill shorter ones.
 
-## 4. Motor sözleşmesi ve yeni motor ekleme
+## 4. Validation verdict flow
 
-Her motor `BaseEngine` türetir ve tek metodu uygular:
+`verify_url` → `assess_exposure(url, headers, body, content_type, title, status)`:
+
+1. Strong content signatures first (private key, cloud credentials, Git config, `.env` assignments, WordPress DB constants, SQL dump, service-account JSON, source map, directory listing, phpinfo, auth config, actuator, API docs, server status, `.DS_Store`).
+2. Camera stream/image or camera interface markers.
+3. Login form detection (`informational`).
+4. Token-like values in config/script (`probable`).
+5. Block/soft-404 checks (`not_confirmed`).
+6. Fallback: expected-file types without matching signature → `not_confirmed`; otherwise `informational`/`probable`.
+
+Stored under `result.metadata.verification` along with `tech`, `headers`, `security_headers`, `cves`, `status_code`, `page_title`.
+
+## 5. CVE verification flow
+
+`enrich_scan_cves(store, scan_id, config)` → `build_cve_report(rows, config)`:
+
+- Extract CVE IDs from URL/title/snippet/page title/verification CVEs and evidence; build mention list with context `reference` (domain in advisory/reference list) or `mention` (any other page).
+- Verify up to 20 unique CVEs (most mentioned first) via `verify_cve`: NVD API 2.0 (polite spacing: 6.2 s without `NVD_API_KEY`, 1.1 s with key; skipped only on first call), CISA KEV feed (24h cache), FIRST EPSS. Results cached 7 days in `cache/cve_cache.json`.
+- Verification labels: `verified`, `verified_known_exploited`, `not_found`, `unverified`, `invalid`. Network errors never become `not_found`.
+- Summary includes counts and the note that a CVE mention is not proof the site is vulnerable. Stored in `scan.stats_json` so reports include it.
+
+## 6. Adding an engine or preset
+
+Add an engine:
 
 ```python
-class YeniMotorEngine(BaseEngine):
-    name = "yenimotor"
-    display_name = "Yeni Motor"
+class MyEngine(BaseEngine):
+    name = "myengine"
+    display_name = "My Engine"
 
-    def search(self, query: str, page: int = 0, limit: int = 10, **kwargs) -> EngineResponse:
+    def search(self, query, page=0, limit=10, **kwargs):
         started = time.monotonic()
         try:
-            resp = self.http.get("https://ornek.test/search", params={"q": query, "page": page + 1},
-                                 min_interval=1.5, rate_key="yenimotor")
+            response = self.http.get("https://search.example/", params={"q": query, "page": page + 1},
+                                     min_interval=1.5, rate_key="myengine")
         except NetworkError as exc:
-            return self.make_response(query, page, error=str(exc), started=started)
-        reason = detect_block_reason(resp.text, str(resp.url), resp.status_code)
+            return self.make_response(query, page, error=f"My Engine network error: {exc}", started=started)
+        reason = detect_block_reason(response.text, str(response.url), response.status_code)
         if reason:
             return self.make_response(query, page, blocked=True, block_reason=reason, started=started)
-        parsed = parse_ornek_html(resp.text)          # [(url, title, snippet)]
-        results = [self.make_result(u, t, s, query=query, page=page, metadata={"route": "html"})
-                   for u, t, s in parsed[:limit]]
+        parsed = parse_my_engine_html(response.text)
+        results = [self.make_result(u, t, s, query=query, page=page) for u, t, s in parsed[:limit]]
         return self.make_response(query, page, results=results, started=started)
 ```
 
-Ek adımlar:
+Register it in `ENGINE_CLASSES`, `AUTO_ORDER`, `ENGINE_ALIASES` and `ENGINE_PRIORS` in `engines/__init__.py`; add a pure parser function and fixtures/tests.
 
-1. Ayrıştırıcıyı saf fonksiyon olarak yazın (`parse_xxx_html(text)`) — birim testi kolay olur.
-2. `engines/__init__.py` içindeki `ENGINE_CLASSES` sözlüğüne ekleyin; `AUTO_ORDER` ve `ENGINE_ALIASES` tercihlerini güncelleyin.
-3. Engellenme tespiti için `engines/http.py::detect_block_reason` anahtar kelimelerini genişletin.
-4. `tests/test_parsers.py` ve `tests/fixtures/` altına örnek HTML/JSON ekleyin.
+Add a preset: append an entry to `RECIPES` in `recipes.py` with items created by `_q(title, query, mode, severity)` where `mode` is `auto`, `global` or `target`. All queries must pass `validate_query`.
 
-Yeni bir derin kaynak için `engines/indexes.py` içinde `SourceResponse` döndüren bir fonksiyon yazın ve `EngineManager.deep_search` içindeki `wanted` dallarına ekleyin.
+## 7. Configuration precedence
 
-## 5. Alaka filtresi ayrıntıları
+1. CLI flags (`--engine`, `--pages`, `--workers`, `--proxy`, `-H`, `--quality-top`, `--multi-engines`, ...)
+2. Environment variables (`GOOGLE_API_KEY`, `GOOGLE_CX`, `GITHUB_TOKEN`, `SHODAN_API_KEY`, `VIRUSTOTAL_API_KEY`, `OTX_API_KEY`, `NVD_API_KEY`, `DORKHIT_*`)
+3. `~/.dorkhit/config.toml`
+4. `DEFAULTS` in `config.py`
 
-`filter_relevant` sorgu bilgisini `extract_query_info` ile çıkarır:
+## 8. Known limits
 
-- **site**: `host == site` veya `host.endswith("." + site)` (www toleransı); `-site:` eşleşenler elenir.
-- **filetype/ext**: URL yolu `.uzanti` ile bitmeli ya da meta `mime`/`file_format` uzantıyı içermeli.
-- **anahtar kelimeler**: tırnaklı ifadeler ve düz kelimeler; stopword'ler (`index`, `of`, `the`, `site`, `http`, `com` ...) atılır. Kalan token'lardan en az biri URL+başlık+özet+display_link+mime içinde geçmelidir.
-
-Hiçbir kısıt yoksa tüm sonuçlar korunur. Bu filtre özellikle veri merkezi IP'lerinde sorguyu yok sayan motorlara karşı zincirin doğru motora geçmesini sağlar.
-
-## 6. Veritabanı şeması (özet)
-
-- `scans(id, created_at, updated_at, finished_at, kind, target, profile, status, options_json, stats_json, total_queries, done_queries, result_count)`
-- `queries(id, scan_id, idx, query, source, dork_id, title, category, severity, mode, tags_json, status, engines_json, result_count, error, elapsed, started_at, finished_at)`
-- `results(id, scan_id, query_id, url, canonical_url, title, snippet, engine, filetype, domain, source_kind, archive_url, status_code, content_type, server, page_title, verified_at, metadata_json, created_at, UNIQUE(scan_id, canonical_url))`
-- `events(id, scan_id, query_id, ts, engine, kind, message)`
-
-`Storage` tek bağlantıyı `RLock` ile korur; WAL modu açıktır. `seen_in`, `verification`, `relaxed_from`, `searx_host`, `route` gibi ek bilgiler `metadata_json` içinde tutulur.
-
-## 7. Eşzamanlılık ve hata yönetimi
-
-- Sorgular `ThreadPoolExecutor` ile paralel çalışır (`--workers`). Motor nesneleri paylaşılır; `HttpClient` oturumları `threading.local`'dır, `RateLimiter` anahtar başına kilit kullanır, DDG/SearX durumları kendi kilitleriyle korunur.
-- `EngineManager._cooldowns` motor başına engel zamanı tutar; engel türü `captcha`, `rate_limited`, `anomaly_wall`, `challenge`, `forbidden` veya alakasız sonuçsa cooldown uygulanır.
-- `KeyboardInterrupt`: `stop_event` set edilir, bekleyen future'lar iptal edilir, çalışanlar tamamlanır, tarama `interrupted` işaretlenir; bekleyen sorgular resume için saklanır.
-- Ağ hataları motoru çökertmez; `EngineResponse.error` / `blocked` olarak döner ve olay kaydına yazılır.
-- Raporlama hataları tarama sonucunu bozmaz; uyarı basılır.
-
-## 8. Yapılandırma önceliği
-
-1. CLI seçenekleri (`--engine`, `--pages`, `--workers`, `--proxy`, `-H` ...)
-2. Ortam değişkenleri (`GOOGLE_API_KEY`, `GOOGLE_CX`, `GITHUB_TOKEN`, `DORKHIT_ENGINE`, `DORKHIT_PROXY`, ...)
-3. `config.toml`
-4. `DEFAULTS` (`config.py`)
-
-## 9. Çoklu motor (`multi`) akışı
-
-`EngineManager.search_chain(engine="multi")` çağrısı:
-
-1. `resolve_chain("multi")` → `config.general.multi_engines` (boşsa `AUTO_ORDER`, 12 motor).
-2. `ThreadPoolExecutor` ile her motor için `_run_engine(name, query, pages, limit, respect_cooldown=True)` paralel çalıştırılır. `_run_engine` saftır: kendi sonuç listesini, olaylarını ve engel/hata durumunu döndürür; paylaşılan `ChainResult`'u değiştirmez.
-3. Sonuçlar zincir sırasına göre toplanır: olaylar yayılır, her motorun sonuçları `_merge_into` ile kanonik URL anahtarında birleştirilir (`merge_from` → `seen_in`, daha uzun özet, eksik başlık/arşiv tamamlama). `limit` toplam tekil sonucu sınırlar.
-4. Yalnızca yeni tekil sonuç ekleyen motorlar `engines_used` listesine girer; `multi` olayı katkıları raporlar. Engel yiyen motorlar `blocked_engines` + cooldown'a yazılır; diğer motorların sonuçları etkilenmez.
-
-`_run_engine` aynı zamanda tek-motor zincir adımıdır: engel/hata → sonuç yok → sıradaki motor; sonuç → dur. Alaka filtresi her iki modda da motor başına uygulanır.
-
-### 9b. `quality` profili ve motor istatistikleri
-
-- Her `_run_engine` çağrısı sonunda `update_engine_stats(engine, results_count, blocked, error, empty, elapsed)` çağrılır; `EngineManager._stats` sözlüğü `runs/success/empty/blocked/errors/results/total_elapsed/last_blocked/last_success` alanlarını tutar ve `save_stats()` ile `cache/engine_stats.json` dosyasına atomik yazılır (Scanner.run sonu, recon arama kaynağı).
-- `quality_scores()` her motor için: `runs == 0` ise prior (Google anahtarı yoksa Google 40, diğerleri `ENGINE_PRIORS`); aksi hâlde
-  `score = 100*(0.65*reliability + 0.20*success_rate + 0.15*time_factor) + 0.10*prior`
-  burada `success_rate = (success+1)/(runs+2)`, `reliability = (success - 0.85*blocked - 0.70*errors - 0.15*empty)/runs`, `time_factor = max(0, 1 - min(avg_time,20)/25)`. Aktif cooldown'daki motorlardan 40 puan düşülür; sonuç 0..130 aralığına kırpılır.
-- `quality_ranking()` puanlara göre sıralar. `search_chain(engine="quality")`, `quality_top_n` (varsayılan 4) büyüklüğünde tier'lar hâlinde `_search_multi` çalıştırır; bir tier sonuç ürettiyse durur, aksi hâlde sonraki tier'a geçer. `allow_fallback=False` ise yalnızca ilk motor denenir.
-- `engine_info()` CLI `engines` komutu için puan, sıra, geçmiş, ortalama süre ve cooldown satırlarını üretir; `reset_stats()` geçmişi ve dosyayı siler.
-
-## 10. Recon / alt alan adı akışı
-
-```
-run_recon(domain)
-  ├─ [--search-subs] _search_subdomains -> site:*.domain multi motor sonuclari -> extra_hosts ("search")
-  ├─ enumerate_subdomains(domain, api_keys, extra_hosts)
-  │    ├─ pasif kaynaklar (ThreadPool, timeout 12 sn)  -> records[host] = {sources, ips, cnames}
-  │    │    keyless: certspotter, crtsh, hackertarget, rapiddns, urlscan, wayback,
-  │    │             subdomaincenter, commoncrawl
-  │    │    keyed  : virustotal, otx, shodan (anahtar yoksa "skipped")
-  │    ├─ extra_hosts -> "search" kaynagi
-  │    ├─ DohResolver.records(domain) -> apex A/AAAA/CNAME/MX/NS/TXT
-  │    │    └─ _extract_dns_hosts (NS/MX/CNAME/TXT-SPF) -> "dns-records" kaynagi
-  │    ├─ [--brute] detect_wildcard -> brute_force_subdomains (DoH, paralel)
-  │    └─ DoH resolve_host(host) (ilk max_dns_hosts host) -> guncel IP/CNAME
-  ├─ takeover_hint(cnames)                            -> takeover_candidate / service
-  ├─ [live] her host icin _probe (https -> http)      -> status/baslik/server/tech
-  ├─ [shodan] benzersiz IP'ler icin InternetDB        -> ports/tags/vulns/cpes
-  └─ render_recon / JSON
-```
-
-`DohResolver` yanıtları `(name, type)` anahtarıyla önbelleğe alır; endpoint sırası Google → Cloudflare'dir. `brute_force_subdomains` wildcard probe'unun IP/CNAME kümeleriyle birebir örtüşen adayları sahte (wildcard) sayıp eler. `enumerate_subdomains` kaynak hatalarını `sources[name] = {count, status, note}` olarak raporlar; hiçbir kaynak hatası tüm recon'u düşürmez.
-
-`run_recon` çıktısındaki `subdomains` listesi (apex hariç) `scan --target-file` tarafından doğrudan okunabilir; `www.` ile başlayan hostlar hedef dosyasından geldiğinde korunur ve `apply_scope` `site:www.example.com` üretir.
-
-## 11. Dork oluşturucu ve sorgu varyantları
-
-- `build_query(...)` parçaları sırayla birleştirir: site → before/after → inurl/intitle/intext → filetype grubu → OR grubu → terimler → tırnaklı ifadeler → dışlamalar → ham ekler. Değerlerde boşluk/`|`/parantez varsa tırnaklanır.
-- `operator_variants(query)` tırnak dışındaki bölümlerde `ext:` ↔ `filetype:`, `|` ↔ `OR`, `site:www.` → `site:` dönüşümlerini ve bunların birleşimini üretir; her aday `validate_query` ile denetlenir.
-- `apply_exclusions` tüm sorgulara `-site:domain` ekler; `apply_scope` negatif `-site:` ifadesini olumlu kapsam saymaz.
-
-## 12. Çoklu hedef ve dışlamalar
-
-`cli._load_scan_targets` girdileri şu kaynaklardan toplar: çoklu `-t/--target`, `--target-file` (düz metin, JSON dizi, DorkHit recon JSON'u). Satır bazlı/JSON hedeflerinde `www.` korunur; `-t` URL girdilerinde `www.` atılır. Her hedef için `Scanner.scan_target` ayrı bir tarama kaydı oluşturur; çoklu hedefte JSON çıktısı `{"scans": [...]}` biçimindedir, sessiz modda URL'ler tekilleştirilerek yazılır.
-
-## 13. Bilinen sınırlar
-
-- Google'ın JS duvarı ve captcha'sı otomatik olarak yalnızca CSE API veya Playwright (manuel köprüyle) ile aşılabilir; HTTP katmanı çoğu bulut IP'sinde `js_required` döner — bu bir hata değil, zincirin beklenen davranışıdır.
-- Halka açık SearXNG örnekleri sık sık anti-bot duvarı arkasındadır; kendi örneğiniz en iyi sonucu verir.
-- Wayback Machine ve Common Crawl zaman zaman 5xx döner; DorkHit bunu olay olarak kaydeder ve diğer kaynaklarla devam eder.
-- `--deep` büyük profillerde (özellikle `bugbounty`/`full`) yavaştır; `quick` profili veya `--limit-queries` ile başlayın.
-- Grep.app/GitHub kod araması token/bot duvarına bağlıdır; başarısızlıklar olay kaydına yazılır.
+- Google direct scraping is blocked by JS walls/captchas on most data-center IPs; use CSE keys or Playwright for full Google coverage. Quality mode combines the remaining engines and `--deep` adds archives.
+- Public SearXNG instances are frequently behind anti-bot walls; self-hosted instances via `searx.hosts` are recommended.
+- Wayback/Common Crawl/crt.sh can return transient 5xx errors; these are reported per source and never abort a recon or scan.
+- Validation is conservative and based on the first 64 KB; a `probable` result still needs manual review. A `confirmed` verdict proves the exposure signature exists, not that data is sensitive or that exploitation is possible.
+- CVE verification proves an ID exists in NVD and its exploitation status signals; it does not prove a scanned site is running the vulnerable software.

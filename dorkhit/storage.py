@@ -1,4 +1,4 @@
-"""SQLite çalışma alanı: tarama, sorgu, sonuç, olay kaydı ve kaldığı yerden devam."""
+"""SQLite workspace: scans, queries, results, events and resume state."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ class Storage:
             except Exception:
                 pass
 
-    # -- yardimcilar -----------------------------------------------------
+    # -- helpers ---------------------------------------------------------
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
@@ -148,7 +148,7 @@ class Storage:
             data["metadata"] = {}
         return data
 
-    # -- tarama ----------------------------------------------------------
+    # -- scans -----------------------------------------------------------
     def create_scan(self, kind: str, target: str, profile: str, options: dict[str, Any], total_queries: int = 0) -> int:
         now = time.time()
         with self._lock:
@@ -186,7 +186,7 @@ class Storage:
         return [self._query_row(r) for r in rows]
 
     def reset_incomplete(self, scan_id: int) -> int:
-        """Yarim kalmis (running) sorgulari yeniden pending yapar; kac tanesinin sifirlandigini dondurur."""
+        """Resets interrupted (running) queries back to pending and returns how many were reset."""
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE queries SET status = 'pending', started_at = NULL WHERE scan_id = ? AND status = 'running'",
@@ -276,7 +276,7 @@ class Storage:
                 rows = self._conn.execute("SELECT * FROM queries WHERE scan_id = ? ORDER BY idx, id", (scan_id,)).fetchall()
         return [self._query_row(r) for r in rows]
 
-    # -- sonuclar --------------------------------------------------------
+    # -- results ---------------------------------------------------------
     def _find_result(self, scan_id: int, canonical: str) -> sqlite3.Row | None:
         return self._conn.execute(
             "SELECT id, metadata_json FROM results WHERE scan_id = ? AND canonical_url = ?", (scan_id, canonical)
@@ -384,7 +384,7 @@ class Storage:
             )
             self._conn.commit()
 
-    # -- olaylar ---------------------------------------------------------
+    # -- events ----------------------------------------------------------
     def add_event(self, scan_id: int | None, query_id: int | None, engine: str, kind: str, message: str) -> None:
         with self._lock:
             self._conn.execute(

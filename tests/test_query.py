@@ -13,7 +13,7 @@ class QueryValidationTests(unittest.TestCase):
 
     def test_unbalanced_quotes(self):
         issues = validate_query('site:example.com "unclosed phrase')
-        self.assertTrue(any(i.level == "error" and "tirnak" in i.message for i in issues))
+        self.assertTrue(any(i.level == "error" and "quotes" in i.message for i in issues))
 
     def test_balanced_parens_in_quotes_are_ok(self):
         q = 'intext:"Warning: include(" | intitle:"index of"'
@@ -25,7 +25,7 @@ class QueryValidationTests(unittest.TestCase):
 
     def test_empty_operator_value(self):
         issues = validate_query("site: example.com")
-        # 'site:' bos deger + example.com ayri kelime -> hata
+        # 'site:' with an empty value + example.com as a separate word -> error
         self.assertTrue(any(i.level == "error" and "site" in i.message for i in issues))
 
     def test_pipe_needs_both_sides(self):
@@ -39,12 +39,12 @@ class QueryValidationTests(unittest.TestCase):
     def test_unknown_operator_and_lower_or(self):
         issues = validate_query("site:example.com foo:bar or baz")
         messages = " ".join(i.message for i in issues)
-        self.assertIn("Bilinmeyen", messages)
+        self.assertIn("unknown operator", messages)
         self.assertIn("OR", messages)
 
     def test_filetype_with_dot_warning(self):
         issues = validate_query("site:example.com filetype:.pdf")
-        self.assertTrue(any(i.level == "warning" and "nokta" in i.message for i in issues))
+        self.assertTrue(any(i.level == "warning" and "dot" in i.message for i in issues))
 
 
 class QueryInfoTests(unittest.TestCase):

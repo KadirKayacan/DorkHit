@@ -1,8 +1,7 @@
-"""Bagimliliksiz, toleransli kucuk bir HTML DOM cozucu.
+"""Small, tolerant, dependency-free HTML DOM parser.
 
-BeautifulSoup/lxml kurulumu gerektirmeden arama motoru sonuc sayfalarini
-guvenilir bicimde ayristirmak icin yazildi. Bozuk/kapanmamis etiketlere karsi
-dayaniklidir ve yalnizca ihtiyac duyulan sorgu yardimcilarini sunar.
+Used to parse search-engine result pages without BeautifulSoup/lxml.
+It tolerates broken/unclosed tags and exposes only the query helpers needed.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ VOID_TAGS = {
 }
 RAW_TEXT_TAGS = {"script", "style", "template"}
 AUTO_CLOSE_SAME = {"p", "li", "option", "tr", "td", "th", "dt", "dd"}
-# Bu etiketler acildiginda ustteki <p> kapanmis sayilir.
+# Opening these tags implicitly closes an open <p>.
 P_CLOSERS = {
     "address", "article", "aside", "blockquote", "details", "div", "dl",
     "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
@@ -28,7 +27,7 @@ _WS_RE = re.compile(r"\s+")
 
 
 class Node:
-    """Basit DOM dugumu. `tag` bos ise metin dugumudur."""
+    """Simple DOM node. An empty `tag` means a text node."""
 
     __slots__ = ("tag", "attrs", "children", "parent", "text")
 
@@ -39,7 +38,7 @@ class Node:
         self.parent = parent
         self.text = ""
 
-    # -- gezinme ---------------------------------------------------------
+    # -- traversal -------------------------------------------------------
     @property
     def is_text(self) -> bool:
         return self.tag == ""
@@ -113,7 +112,7 @@ class Node:
         recursive: bool = True,
         limit: int | None = None,
     ) -> list["Node"]:
-        """Eslesen tum dugumleri belge sirasinda dondurur."""
+        """Returns all matching nodes in document order."""
         out: list[Node] = []
         stack: list[Node] = list(reversed(self.children))
         while stack:
@@ -182,7 +181,7 @@ class _DomParser(HTMLParser):
         return {k.lower(): ("" if v is None else v) for k, v in attrs}
 
     def _open(self, tag: str, attrs: dict[str, str]) -> Node:
-        # Kaba da olsa yaygin kapanmamis etiketleri otomatik kapat.
+        # Roughly auto-close common unclosed tags.
         if tag in AUTO_CLOSE_SAME:
             while len(self.stack) > 1 and self.stack[-1].tag == tag:
                 self.stack.pop()
@@ -230,7 +229,7 @@ class _DomParser(HTMLParser):
 
 
 def parse_html(html: str) -> Node:
-    """HTML metnini DOM agacina cevirir. Hatali girdide bile bos kok dondurur."""
+    """Parses HTML text into a DOM tree; returns an empty root on bad input."""
     if not html:
         return Node("#document")
     parser = _DomParser()
@@ -243,7 +242,7 @@ def parse_html(html: str) -> Node:
 
 
 def strip_tags(html: str) -> str:
-    """Etiketleri temizleyip bosluklari normalize eder (hafif regex yontemi)."""
+    """Strips tags and normalizes whitespace (lightweight regex approach)."""
     if not html:
         return ""
     text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)

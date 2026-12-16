@@ -1,4 +1,4 @@
-"""HTTP katmani: oturum, UA rotasyonu, proxy havuzu, hiz siniri, blok tespiti."""
+"""HTTP layer: sessions, UA rotation, proxy pool, rate limiting and block detection."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class NetworkError(RuntimeError):
 
 
 def detect_block_reason(text: str, url: str = "", status: int = 200) -> str:
-    """Yanitin bot engeli mi oldugunu kabaca tespit eder; bos = temiz."""
+    """Roughly detects whether a response is a bot block; empty string means clean."""
     if status == 429:
         return "rate_limited"
     if status == 407:
@@ -54,7 +54,7 @@ def detect_block_reason(text: str, url: str = "", status: int = 200) -> str:
 
 
 def browser_open_command() -> list[str] | None:
-    """Masaustu ortamda URL acmak icin kullanilabilir komutu dondurur."""
+    """Returns a command usable to open a URL on a desktop environment."""
     if sys.platform.startswith("linux") and shutil.which("termux-open-url"):
         return ["termux-open-url"]
     return None
@@ -72,27 +72,27 @@ def open_in_browser(url: str) -> bool:
 
 
 def manual_captcha_bridge(url: str, engine_name: str = "engine", timeout: float = 180.0) -> bool:
-    """Etkilesimli terminalde kullaniciya captcha'yi cozmesi icin sure verir.
+    """Gives the user time to solve a captcha in an interactive terminal.
 
     Tarayiciyi acmayi dener, ardindan Enter bekler. Terminal etkilesimli degilse
     hemen False dondurur; boylece otomasyon askida kalmaz.
     """
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
-    print(f"\n[!] {engine_name} bot dogrulamasi istedi (captcha / JS duvari).")
-    print(f"    Cozmek icin tarayicida acin: {url}")
+    print(f"\n[!] {engine_name} requested human verification (captcha / JS wall).")
+    print(f"    Open this URL in a browser to solve it: {url}")
     opened = open_in_browser(url)
-    print(f"    {'Tarayici acildi.' if opened else 'Tarayici acilamadi; URL yi elle acin.'}")
-    print("    Cozdukten sonra devam etmek icin Enter'a basin (iptal icin 'n' yazip Enter).")
+    print(f"    {'Browser opened.' if opened else 'Could not open a browser; open the URL manually.'}")
+    print("    Press Enter to continue after solving (type 'n' and Enter to cancel).")
     try:
-        answer = input("    Devam? [Enter/n]: ").strip().lower()
+        answer = input("    Continue? [Enter/n]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         return False
-    return answer not in ("n", "no", "h", "hayir", "q")
+    return answer not in ("n", "no", "hayir", "q")
 
 
 class HttpClient:
-    """requests.Session sarmalayicisi; her thread kendi oturumunu kullanir."""
+    """requests.Session wrapper; each thread uses its own session."""
 
     def __init__(
         self,
@@ -193,7 +193,7 @@ class HttpClient:
                 raise NetworkError(f"{type(exc).__name__}: {exc}") from exc
 
             if response.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
-                # 429'da bekleyip farkli UA/proxy ile yeniden dene
+                # On 429, wait and retry with a different UA/proxy
                 wait = float(response.headers.get("Retry-After") or 0)
                 if not wait or wait > 15:
                     wait = 1.5 * (attempt + 1)
@@ -212,7 +212,7 @@ class HttpClient:
 
 
 def search_url_for(engine: str, query: str) -> str:
-    """Kullaniciya gosterilecek arama URL'si (captcha köprüsü vb. için)."""
+    """Builds a search URL to show to the user (captcha bridge, etc.)."""
     q = quote_plus(query)
     templates = {
         "google": "https://www.google.com/search?q={q}",

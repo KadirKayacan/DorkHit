@@ -1,4 +1,4 @@
-"""Mojeek (bagimsiz indeks) HTML motoru."""
+"""Mojeek (independent index) HTML engine."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def parse_mojeek_html(html_text: str) -> list[dict[str, str]]:
     anchors = []
     for cls in ("title", "ob"):
         anchors.extend(root.find_all("a", class_=cls))
-    # Bazi surumlerde sonuc baglantilari <h2><a href=...>
+    # In some versions result links are <h2><a href=...>
     for h2 in root.find_all("h2"):
         a = h2.find("a")
         if a is not None:
@@ -58,7 +58,7 @@ class MojeekEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(1.5, self.http.delay), rate_key="mojeek",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Mojeek ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Mojeek network error: {exc}", started=started, route="html")
         text = response.text or ""
         reason = detect_block_reason(text, str(response.url), response.status_code)
         if reason:

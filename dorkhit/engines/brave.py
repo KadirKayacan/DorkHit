@@ -1,4 +1,4 @@
-"""Brave Search (HTML) motoru - residential IP / dusuk hacimde etkilidir."""
+"""Brave Search (HTML) engine - effective on residential IPs / low volume."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ class BraveEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(2.0, self.http.delay), rate_key="brave",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Brave ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Brave network error: {exc}", started=started, route="html")
         text = response.text or ""
         reason = detect_block_reason(text, str(response.url), response.status_code)
         if reason:

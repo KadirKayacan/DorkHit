@@ -1,4 +1,4 @@
-"""Dork katalogu: yerlesik katalog + GHDB + kullanici dosyalari."""
+"""Dork catalog: built-in dorks + GHDB + user files."""
 
 from __future__ import annotations
 
@@ -47,17 +47,17 @@ def _clean_ghdb_title(raw: str) -> str:
 
 
 def load_dork_file(path: str | Path) -> list[Dork]:
-    """Duz metin (.txt), JSON veya JSONL dork dosyasini okur."""
+    """Reads a plain text (.txt), JSON or JSONL dork file."""
     file_path = Path(path).expanduser()
     if not file_path.exists():
-        raise FileNotFoundError(f"Dork dosyasi bulunamadi: {file_path}")
+        raise FileNotFoundError(f"Dork file not found: {file_path}")
     text = file_path.read_text(encoding="utf-8", errors="ignore").strip()
     dorks: list[Dork] = []
     if not text:
         return dorks
     suffix = file_path.suffix.lower()
 
-    # JSON dizi veya nesne
+    # JSON array or object
     if suffix == ".json" or (text.startswith("[") or text.startswith("{")):
         try:
             data = json.loads(text)
@@ -76,7 +76,7 @@ def load_dork_file(path: str | Path) -> list[Dork]:
                     id=str(item.get("id") or f"FILE-{idx:03d}"),
                     title=str(item.get("title") or query[:60]),
                     query=query,
-                    category=str(item.get("category") or "Ozel Dosya"),
+                    category=str(item.get("category") or "Custom"),
                     mode=str(item.get("mode") or ("site" if "{domain}" not in query and "{target}" not in query else "global")),
                     tags=list(item.get("tags") or []),
                     severity=str(item.get("severity") or "medium"),
@@ -87,14 +87,14 @@ def load_dork_file(path: str | Path) -> list[Dork]:
             if dorks:
                 return dorks
 
-    category = "Ozel Dosya"
+    category = "Custom"
     idx = 0
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
         if line.startswith("#"):
-            m = re.match(r"#\s*(?:kategori|category)\s*[:\-]\s*(.+)$", line, re.I)
+            m = re.match(r"#\s*(?:category|kategori)\s*[:\-]\s*(.+)$", line, re.I)
             if m:
                 category = m.group(1).strip()
             continue
@@ -119,8 +119,8 @@ def load_dork_file(path: str | Path) -> list[Dork]:
                     description=str(item.get("description") or ""),
                 ))
                 continue
-        # Duz satir: sadece sorgu; istege bagli "baslik<TAB>sorgu" veya "baslik :: sorgu".
-        # DIKKAT: '|' ayirici olarak KULLANILMAZ; Google'da OR operatorudur.
+        # Plain line: query only; optional "title<TAB>query" or "title :: query".
+        # NOTE: '|' is NOT a separator; it is Google's OR operator.
         title = ""
         query = line
         if "\t" in line:
@@ -150,7 +150,7 @@ def load_dork_file(path: str | Path) -> list[Dork]:
 
 
 class DorkCatalog:
-    """Yerlesik, GHDB ve ozel dork kaynaklarini tek arayuzde toplar."""
+    """Combines built-in, GHDB and custom dork sources behind one interface."""
 
     def __init__(self, config: Config | None = None):
         self.config = config
@@ -192,7 +192,7 @@ class DorkCatalog:
 
     def add_custom_file(self, path: str | Path) -> int:
         dorks = load_dork_file(path)
-        # Ayni sorguyu iki kez ekleme
+        # Do not add the same query twice
         existing = {d.query for d in self.custom}
         added = 0
         for dork in dorks:
@@ -204,7 +204,7 @@ class DorkCatalog:
 
     # -- GHDB guncelleme -------------------------------------------------
     def update_ghdb(self, timeout: float = 30.0) -> int:
-        """exploit-db GHDB verisini indirir ve ~/.dorkhit/ghdb.json olarak kaydeder."""
+        """Downloads exploit-db GHDB data and saves it to ~/.dorkhit/ghdb.json."""
         headers = {
             "Accept": "application/json, text/javascript, */*; q=0.01",
             "Accept-Language": "en-US,en;q=0.9",
@@ -224,7 +224,7 @@ class DorkCatalog:
                 last_error = exc
             time.sleep(1.5 * (attempt + 1))
         if response is None or response.status_code != 200:
-            raise RuntimeError(f"GHDB indirilemedi: {last_error}")
+            raise RuntimeError(f"Could not download GHDB: {last_error}")
         payload = response.json()
         rows = payload.get("data") or []
         items: list[dict[str, Any]] = []

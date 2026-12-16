@@ -1,7 +1,7 @@
 """Startpage HTML motoru.
 
-Startpage bazi IP'lerde Anubis proof-of-work duvari dondurur; bu durum
-`challenge` olarak algilanir ve motor engellenmis sayilir.
+On some IPs Startpage serves an Anubis proof-of-work wall; this is detected as
+`challenge` and the engine is treated as blocked.
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ class StartpageEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(2.0, self.http.delay), rate_key="startpage",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Startpage ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Startpage network error: {exc}", started=started, route="html")
         text = response.text or ""
         reason = detect_block_reason(text, str(response.url), response.status_code)
         if reason:

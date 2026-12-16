@@ -21,7 +21,7 @@ class CatalogTests(unittest.TestCase):
         self.assertGreaterEqual(len(catalog.builtin), 270)
         for dork in catalog.builtin:
             errors = [i for i in validate_query(dork.query) if i.level == "error"]
-            self.assertEqual(errors, [], f"{dork.id} gecersiz: {dork.query} {errors}")
+            self.assertEqual(errors, [], f"{dork.id} invalid: {dork.query} {errors}")
         profiles = catalog.profiles()
         self.assertIn("quick", profiles)
         self.assertIn("bugbounty", profiles)
@@ -31,26 +31,26 @@ class CatalogTests(unittest.TestCase):
         creds = catalog.search(profile="creds", source="builtin")
         self.assertTrue(all("creds" in d.profiles for d in creds))
         self.assertTrue(catalog.search(text="phpinfo", source="builtin"))
-        self.assertTrue(catalog.search(category="bulut", source="builtin"))
+        self.assertTrue(catalog.search(category="cloud", source="builtin"))
         self.assertTrue(catalog.search(tags=["secret"], source="builtin"))
         self.assertEqual(catalog.by_source("ghdb"), [])
 
     def test_pipe_operator_is_not_treated_as_title_separator(self):
         path = Path(self.tmp.name) / "custom.txt"
         path.write_text(
-            "# Kategori: Ozel\n"
+            "# Category: Custom\n"
             '"gizli" | "ozeldir" filetype:pdf\n'
-            "Baslik\tintitle:\"index of\" {name}\n"
-            "Diger Baslik :: site:{domain} ext:env\n",
+            "Title\tintitle:\"index of\" {name}\n"
+            "Other Title :: site:{domain} ext:env\n",
             encoding="utf-8",
         )
         dorks = load_dork_file(path)
         self.assertEqual(len(dorks), 3)
         self.assertEqual(dorks[0].query, '"gizli" | "ozeldir" filetype:pdf')
         self.assertEqual(dorks[0].title, '"gizli" | "ozeldir" filetype:pdf')
-        self.assertEqual(dorks[1].title, "Baslik")
+        self.assertEqual(dorks[1].title, "Title")
         self.assertEqual(dorks[1].query, 'intitle:"index of" {name}')
-        self.assertEqual(dorks[2].title, "Diger Baslik")
+        self.assertEqual(dorks[2].title, "Other Title")
         self.assertEqual(dorks[2].query, "site:{domain} ext:env")
         self.assertEqual(dorks[2].mode, "site")
 

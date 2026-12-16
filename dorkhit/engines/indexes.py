@@ -1,10 +1,10 @@
-"""Arama motoru olmayan derin kaynaklar: arsivler, tarama indeksleri, kod arama.
+"""Non-search deep sources: archives, scan indexes and code search.
 
-Bu kaynaklar Google'in gosterdigi sonuclarin otesine gecer:
-  * Wayback Machine CDX  -> kaldirilmis/degismis eski URL'ler ve anlik goruntuler
+These sources go beyond what Google shows:
+  * Wayback Machine CDX  -> removed/changed older URLs and snapshots
   * Common Crawl Index   -> devasa bagimsiz web arsivi
-  * URLScan.io           -> gercek tarayici taramalari (dosya adi/uzanti filtreli)
-  * grep.app / GitHub    -> kod ve yapilandirma sizintilari
+  * URLScan.io           -> real browser scans (filtered by filename/extension)
+  * grep.app / GitHub    -> code and configuration leaks
   * certspotter / crt.sh -> alt alan adi kesfi (recon)
   * Shodan InternetDB    -> IP zenginlestirme (ucretsiz, anahtarsiz)
 """
@@ -80,7 +80,7 @@ def _domain_from_query(info: QueryInfo, target: str | None = None) -> str:
 
 
 def _url_regex(info: QueryInfo, max_keywords: int = 4) -> str:
-    """CDX/Common Crawl 'filter=url:...' icin uzanti ve yol anahtar kelimelerinden regex."""
+    """Builds a URL regex from file extensions and path keywords for CDX/Common Crawl filters."""
     parts: list[str] = []
     if info.filetypes:
         exts = "|".join(re.escape(ext) for ext in info.filetypes[:12])
@@ -106,7 +106,7 @@ def _snippet(parts: list[str]) -> str:
 # Wayback Machine CDX
 # ---------------------------------------------------------------------------
 def parse_wayback_cdx(text: str) -> list[dict[str, str]]:
-    """CDX JSON (veya satir bazli) ciktisini sozluk listesine cevirir."""
+    """Converts CDX JSON (or line-based output) into a list of dictionaries."""
     text = (text or "").strip()
     if not text:
         return []
@@ -144,10 +144,10 @@ def wayback_search(query: str, target: str | None = None, limit: int = 100, time
     info = extract_query_info(query)
     domain = _domain_from_query(info, target)
     if not domain:
-        return SourceResponse(source="wayback", note="hedef alan adi yok", elapsed=time.monotonic() - started)
+        return SourceResponse(source="wayback", note="no target domain", elapsed=time.monotonic() - started)
     local_regex = _url_regex(info)
     local_pattern = re.compile(local_regex, re.I) if local_regex else None
-    # CDX uzak regex filtresi guvenilir degil (400/504); genis cekip yerelde suzuyoruz.
+    # Remote CDX regex filters are unreliable (400/504); fetch broadly and filter locally.
     fetch_limit = int(limit) if local_pattern is None else min(500, max(int(limit) * 4, 100))
     params: list[tuple[str, str]] = [
         ("url", domain),
@@ -161,9 +161,9 @@ def wayback_search(query: str, target: str | None = None, limit: int = 100, time
     try:
         response = _get("https://web.archive.org/cdx/search/cdx", params=params, timeout=timeout, retries=0)
     except requests.RequestException as exc:
-        return SourceResponse(source="wayback", error=f"Wayback ag hatasi: {exc}", elapsed=time.monotonic() - started)
+        return SourceResponse(source="wayback", error=f"Wayback network error: {exc}", elapsed=time.monotonic() - started)
     if response.status_code in (503, 504, 429):
-        return SourceResponse(source="wayback", blocked=True, error=f"Wayback gecici olarak yanit vermedi (HTTP {response.status_code})",
+        return SourceResponse(source="wayback", blocked=True, error=f"Wayback temporarily unavailable (HTTP {response.status_code})",
                               elapsed=time.monotonic() - started)
     if response.status_code != 200:
         return SourceResponse(source="wayback", error=f"Wayback HTTP {response.status_code}", elapsed=time.monotonic() - started)
@@ -193,7 +193,7 @@ def wayback_search(query: str, target: str | None = None, limit: int = 100, time
         ))
         if len(results) >= limit:
             break
-    note = "" if results else ("filtreyle eslesen arsiv URL'si yok" if local_pattern is not None else "arsivde URL bulunamadi")
+    note = "" if results else ("no archived URL matched the filter" if local_pattern is not None else "no archived URLs found")
     return SourceResponse(results=results, source="wayback", note=note, elapsed=time.monotonic() - started,
                           raw_count=len(rows), route="cdx")
 
@@ -235,7 +235,7 @@ def commoncrawl_search(query: str, target: str | None = None, limit: int = 100, 
     info = extract_query_info(query)
     domain = _domain_from_query(info, target)
     if not domain:
-        return SourceResponse(source="commoncrawl", note="hedef alan adi yok", elapsed=time.monotonic() - started)
+        return SourceResponse(source="commoncrawl", note="no target domain", elapsed=time.monotonic() - started)
     if config is None:
         return SourceResponse(source="commoncrawl", error="yapilandirma gerekli", elapsed=time.monotonic() - started)
     collections = load_cc_collections(config)
@@ -245,7 +245,7 @@ def commoncrawl_search(query: str, target: str | None = None, limit: int = 100, 
     local_regex = _url_regex(info)
     local_pattern = re.compile(local_regex, re.I) if local_regex else None
     # CC indeksinde uzak regex filtresi wildcard sorgularinda 504'e yol aciyor;
-    # daha genis sayfa cekip yerelde suzuyoruz.
+    # fetch a broader page and filter locally.
     fetch_limit = min(400, max(int(limit) * 3, 30)) if local_pattern is not None else int(limit)
     all_results: list[SearchResult] = []
     seen: set[str] = set()
@@ -253,7 +253,7 @@ def commoncrawl_search(query: str, target: str | None = None, limit: int = 100, 
     used_collection = ""
     for collection in collections[:max(1, max_collections)]:
         if time.monotonic() - started > max(timeout, 10.0) + 10.0:
-            errors.append("zaman butcesi doldu")
+            errors.append("time budget exceeded")
             break
         api = collection["api"]
         params: list[tuple[str, str]] = [
@@ -312,12 +312,12 @@ def commoncrawl_search(query: str, target: str | None = None, limit: int = 100, 
     if all_results:
         return SourceResponse(results=all_results, source="commoncrawl", elapsed=time.monotonic() - started,
                               raw_count=len(all_results), route=used_collection)
-    # Bulunan ilk hata anlamli olsun
+    # Return the first meaningful error
     error = "; ".join(errors[:2])
     if not error and local_pattern is not None:
-        return SourceResponse(source="commoncrawl", note="filtreyle eslesen Common Crawl URL'si yok",
+        return SourceResponse(source="commoncrawl", note="no Common Crawl URL matched the filter",
                               elapsed=time.monotonic() - started)
-    return SourceResponse(source="commoncrawl", error=error or "Common Crawl indeksinde sonuc yok",
+    return SourceResponse(source="commoncrawl", error=error or "no results in the Common Crawl index",
                           elapsed=time.monotonic() - started)
 
 
@@ -329,7 +329,7 @@ def build_urlscan_query(query: str, target: str | None = None) -> tuple[str, str
     domain = _domain_from_query(info, target)
     if not domain:
         return "", ""
-    # page.domain: yalnizca ana sayfasi hedef domain olan taramalari getirir;
+    # page.domain: returns only scans whose main page is the target domain;
     # 'domain:' alt kaynaklari da eslestirip alakasiz sonuclar uretebiliyor.
     clauses = [f"page.domain:{domain}"]
     if info.filetypes:
@@ -386,12 +386,12 @@ def urlscan_search(query: str, target: str | None = None, limit: int = 100, time
     started = time.monotonic()
     q, domain = build_urlscan_query(query, target)
     if not q:
-        return SourceResponse(source="urlscan", note="hedef alan adi yok", elapsed=time.monotonic() - started)
+        return SourceResponse(source="urlscan", note="no target domain", elapsed=time.monotonic() - started)
     try:
         response = _get("https://urlscan.io/api/v1/search/", params={"q": q, "size": max(1, min(limit, 100))},
                         timeout=timeout, retries=1)
     except requests.RequestException as exc:
-        return SourceResponse(source="urlscan", error=f"URLScan ag hatasi: {exc}", elapsed=time.monotonic() - started)
+        return SourceResponse(source="urlscan", error=f"URLScan network error: {exc}", elapsed=time.monotonic() - started)
     if response.status_code == 429:
         return SourceResponse(source="urlscan", blocked=True, error="URLScan hiz siniri (HTTP 429)", elapsed=time.monotonic() - started)
     if response.status_code != 200:
@@ -399,17 +399,17 @@ def urlscan_search(query: str, target: str | None = None, limit: int = 100, time
     try:
         data = response.json()
     except ValueError:
-        return SourceResponse(source="urlscan", error="URLScan JSON cozulemedi", elapsed=time.monotonic() - started)
+        return SourceResponse(source="urlscan", error="URLScan returned invalid JSON", elapsed=time.monotonic() - started)
     results = parse_urlscan(data, query=query)
     root = domain.lstrip("*.").lower()
     filtered = [r for r in results if (r.domain or "").lower() == root or (r.domain or "").lower().endswith("." + root)]
-    note = "" if filtered else "URLScan'de eslesen tarama yok"
+    note = "" if filtered else "no matching URLScan scans"
     return SourceResponse(results=filtered[:limit], source="urlscan", note=note,
                           elapsed=time.monotonic() - started, raw_count=len(results), route=q)
 
 
 # ---------------------------------------------------------------------------
-# Kod arama: grep.app ve GitHub
+# Code search: grep.app and GitHub
 # ---------------------------------------------------------------------------
 def _field(value: Any, key: str = "raw") -> str:
     if isinstance(value, dict):
@@ -420,20 +420,20 @@ def _field(value: Any, key: str = "raw") -> str:
 def grep_app_search(term: str, limit: int = 30, timeout: float = 20.0) -> SourceResponse:
     started = time.monotonic()
     if not term.strip():
-        return SourceResponse(source="grep.app", note="kod arama terimi yok", elapsed=time.monotonic() - started)
+        return SourceResponse(source="grep.app", note="no code search term", elapsed=time.monotonic() - started)
     try:
         response = _get("https://grep.app/api/search", params={"q": term}, timeout=timeout, retries=1)
     except requests.RequestException as exc:
-        return SourceResponse(source="grep.app", error=f"grep.app ag hatasi: {exc}", elapsed=time.monotonic() - started)
+        return SourceResponse(source="grep.app", error=f"grep.app network error: {exc}", elapsed=time.monotonic() - started)
     if response.status_code in (403, 429):
-        return SourceResponse(source="grep.app", blocked=True, error=f"grep.app engelledi (HTTP {response.status_code})",
+        return SourceResponse(source="grep.app", blocked=True, error=f"grep.app blocked the request (HTTP {response.status_code})",
                               elapsed=time.monotonic() - started)
     if response.status_code != 200:
         return SourceResponse(source="grep.app", error=f"grep.app HTTP {response.status_code}", elapsed=time.monotonic() - started)
     try:
         data = response.json()
     except ValueError:
-        return SourceResponse(source="grep.app", error="grep.app JSON cozulemedi (muhtemelen bot duvari)", elapsed=time.monotonic() - started)
+        return SourceResponse(source="grep.app", error="grep.app returned invalid JSON (possibly a bot wall)", elapsed=time.monotonic() - started)
     hits = ((data.get("hits") or {}).get("hits")) or []
     results: list[SearchResult] = []
     for hit in hits:
@@ -448,35 +448,35 @@ def grep_app_search(term: str, limit: int = 30, timeout: float = 20.0) -> Source
         else:
             url = f"https://grep.app/search?q={quote(term)}"
         results.append(SearchResult(
-            url=url, title=f"{repo}: {path}" if repo else "grep.app sonucu", snippet=snippet[:400],
+            url=url, title=f"{repo}: {path}" if repo else "grep.app result", snippet=snippet[:400],
             engine="grep.app", query=term, metadata={"source_kind": "code", "repo": repo, "path": path},
         ))
         if len(results) >= limit:
             break
     return SourceResponse(results=results, source="grep.app", elapsed=time.monotonic() - started,
-                          note="" if results else "grep.app sonuc bulamadi", raw_count=len(hits))
+                          note="" if results else "grep.app found no results", raw_count=len(hits))
 
 
 def github_code_search(term: str, token: str, limit: int = 30, timeout: float = 25.0) -> SourceResponse:
     started = time.monotonic()
     if not token:
-        return SourceResponse(source="github", note="GITHUB_TOKEN ayarli degil", elapsed=time.monotonic() - started)
+        return SourceResponse(source="github", note="GITHUB_TOKEN is not configured", elapsed=time.monotonic() - started)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.text-match+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     try:
         response = _get("https://api.github.com/search/code", params={"q": term, "per_page": max(1, min(limit, 100))},
                         headers=headers, timeout=timeout, retries=1)
     except requests.RequestException as exc:
-        return SourceResponse(source="github", error=f"GitHub ag hatasi: {exc}", elapsed=time.monotonic() - started)
+        return SourceResponse(source="github", error=f"GitHub network error: {exc}", elapsed=time.monotonic() - started)
     if response.status_code in (401, 403, 429):
-        return SourceResponse(source="github", blocked=True, error=f"GitHub API engelledi (HTTP {response.status_code})",
+        return SourceResponse(source="github", blocked=True, error=f"GitHub API blocked the request (HTTP {response.status_code})",
                               elapsed=time.monotonic() - started)
     if response.status_code != 200:
         return SourceResponse(source="github", error=f"GitHub HTTP {response.status_code}", elapsed=time.monotonic() - started)
     try:
         data = response.json()
     except ValueError:
-        return SourceResponse(source="github", error="GitHub JSON cozulemedi", elapsed=time.monotonic() - started)
+        return SourceResponse(source="github", error="GitHub returned invalid JSON", elapsed=time.monotonic() - started)
     results: list[SearchResult] = []
     for item in data.get("items") or []:
         html_url = item.get("html_url") or ""
@@ -495,17 +495,17 @@ def github_code_search(term: str, token: str, limit: int = 30, timeout: float = 
         if len(results) >= limit:
             break
     return SourceResponse(results=results, source="github", elapsed=time.monotonic() - started,
-                          note="" if results else "GitHub kod aramasi sonuc bulamadi", raw_count=len(results))
+                          note="" if results else "GitHub code search found no results", raw_count=len(results))
 
 
 # ---------------------------------------------------------------------------
 # Alt alan adi kesfi (recon)
 # ---------------------------------------------------------------------------
 def get_subdomains(domain: str, timeout: float = 15.0) -> tuple[list[str], str, str]:
-    """certspotter (birincil) ve crt.sh (yedek) uzerinden alt alan adlarini toplar."""
+    """Collects subdomains via certspotter (primary) and crt.sh (fallback)."""
     domain = normalize_domain(domain)
     if not domain:
-        return [], "", "gecersiz alan adi"
+        return [], "", "invalid domain"
     notes: list[str] = []
     names: set[str] = set()
     source = ""

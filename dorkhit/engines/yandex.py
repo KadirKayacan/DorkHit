@@ -1,4 +1,4 @@
-"""Yandex HTML motoru (captcha/JS duvari tespiti ile)."""
+"""Yandex HTML engine with captcha/JS wall detection."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ class YandexEngine(BaseEngine):
                 min_interval=max(2.0, self.http.delay), rate_key="yandex",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Yandex ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Yandex network error: {exc}", started=started, route="html")
         text = response.text or ""
         final_url = str(response.url)
         low_url = final_url.lower()

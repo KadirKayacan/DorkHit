@@ -1,4 +1,4 @@
-"""DorkHit yapilandirmasi: ~/.dorkhit/config.toml + ortam degiskenleri."""
+"""DorkHit configuration: ~/.dorkhit/config.toml + environment variables."""
 
 from __future__ import annotations
 
@@ -52,6 +52,7 @@ DEFAULTS: dict[str, Any] = {
         "shodan_api_key": "",
         "virustotal_api_key": "",
         "otx_api_key": "",
+        "nvd_api_key": "",
     },
     "searx": {
         "hosts": [],
@@ -75,9 +76,10 @@ ENV_MAP: dict[str, tuple[str, str]] = {
     "SHODAN_API_KEY": ("keys", "shodan_api_key"),
     "VIRUSTOTAL_API_KEY": ("keys", "virustotal_api_key"),
     "OTX_API_KEY": ("keys", "otx_api_key"),
+    "NVD_API_KEY": ("keys", "nvd_api_key"),
 }
 
-_SECRET_KEYS = {"google_api_key", "github_token", "shodan_api_key", "virustotal_api_key", "otx_api_key"}
+_SECRET_KEYS = {"google_api_key", "github_token", "shodan_api_key", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -133,14 +135,14 @@ def _dump_toml(data: dict[str, Any]) -> str:
 
 
 class Config:
-    """Yapilandirma ve çalışma alanı yollarını birlikte yönetir."""
+    """Holds configuration data together with workspace paths."""
 
     def __init__(self, data: dict[str, Any], home: Path, config_file: Path):
         self.data = data
         self.home = Path(home).expanduser()
         self.config_file = Path(config_file).expanduser()
 
-    # -- yollar ----------------------------------------------------------
+    # -- paths -----------------------------------------------------------
     @property
     def cache_dir(self) -> Path:
         return self.home / "cache"
@@ -166,7 +168,7 @@ class Config:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.reports_dir.mkdir(parents=True, exist_ok=True)
 
-    # -- erisim ----------------------------------------------------------
+    # -- access ----------------------------------------------------------
     def get(self, path: str, default: Any = None) -> Any:
         node: Any = self.data
         for part in path.split("."):
@@ -238,7 +240,7 @@ def load_config(home: str | os.PathLike[str] | None = None, config_file: str | o
                 file_data = tomllib.load(fh)
             data = _deep_merge(data, file_data)
         except (tomllib.TOMLDecodeError, OSError):
-            # Bozuk config tum araci kilitlemesin; varsayilanlarla devam et.
+            # A broken config should not lock the tool; continue with defaults.
             pass
 
     for env_name, (section, key) in ENV_MAP.items():
@@ -258,7 +260,7 @@ def load_config(home: str | os.PathLike[str] | None = None, config_file: str | o
 
 
 def parse_set_value(raw: str) -> Any:
-    """CLI'dan gelen 'section.key=value' degerini uygun tipe cevirir."""
+    """Converts a CLI 'section.key=value' string to an appropriate type."""
     value = raw.strip()
     if (value.startswith("[") and value.endswith("]")) or "," in value:
         inner = value.strip("[]")

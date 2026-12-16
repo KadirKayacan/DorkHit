@@ -1,8 +1,8 @@
-"""SearXNG motoru: yapilandirilan ve searx.space uzerinden otomatik bulunan ornekler.
+"""SearXNG engine: configured hosts plus instances discovered via searx.space.
 
-JSON API cogu ornekte kapali olabildigi icin once JSON, olmazsa HTML sonuc
+The JSON API is disabled on many instances, so JSON is tried first and HTML results
 sayfasi ayristirilir. Erisilemeyen/429 veren ornekler oturum boyunca
-cezalandirilir ve sonraki sorgularda sona alinir.
+are penalised and moved to the end for later queries.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def _cache_file(config) -> Path:
 
 
 def discover_instances(config, refresh: bool = False, timeout: float = 15.0) -> list[str]:
-    """searx.space verisinden saglikli, normal agdaki ornekleri dondurur (12 saat onbellek)."""
+    """Returns healthy, normal-network instances from searx.space (12h cache)."""
     cache_file = _cache_file(config)
     now = time.time()
     with _discover_lock:
@@ -50,7 +50,7 @@ def discover_instances(config, refresh: bool = False, timeout: float = 15.0) -> 
         response.raise_for_status()
         payload = response.json()
     except Exception:
-        # Ag yoksa eski onbellegi kullan
+        # If the network is unavailable, use the old cache
         if cache_file.exists():
             try:
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -163,7 +163,7 @@ class SearXNGEngine(BaseEngine):
                 add(host)
         with self._lock:
             scores = dict(self._scores)
-        # Yuksek skorlu (bu oturumda calisan) ornekler onde
+        # Higher-scored (working this session) instances first
         return sorted(items, key=lambda h: -scores.get(h, 0))
 
     def _adjust_score(self, host: str, delta: int) -> None:
@@ -175,7 +175,7 @@ class SearXNGEngine(BaseEngine):
         candidates = self._candidates()
         if not candidates:
             return self.make_response(query, page, blocked=True, block_reason="no_instance",
-                                      error="SearXNG ornegi bulunamadi (searx.space erisilemedi)", started=started)
+                                      error="No SearXNG instance available (searx.space unreachable)", started=started)
         params_json = {
             "q": query, "format": "json", "pageno": page + 1, "language": "en",
             "safesearch": "0", "categories": "general",
@@ -217,7 +217,7 @@ class SearXNGEngine(BaseEngine):
                         for result in results:
                             result.metadata["searx_host"] = host
                         return self.make_response(query, page, results=results, started=started, route=f"json:{host}")
-                    # JSON calisti ama sonuc yok: baska ornekte de olabilir, birkacini dene
+                    # JSON worked but returned no results: another instance may differ, try a few
                     self._adjust_score(host, 1)
                     if empty is None:
                         empty = (host, [])
@@ -270,5 +270,5 @@ class SearXNGEngine(BaseEngine):
         return results
 
     def health(self) -> Any:
-        # Ilk sorguda ornek kesfi uzun surebilir; yine de temel saglik kontrolu yap.
+        # First-query discovery may take a while; still perform a basic health check.
         return super().health()

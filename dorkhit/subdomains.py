@@ -1,16 +1,16 @@
-"""Alt alan adi kesfi: coklu pasif kaynak, DoH ile DNS cozumleme, brute-force ve takeover ipuclari.
+"""Subdomain discovery: multiple passive sources, DoH DNS, brute-force and takeover hints.
 
 Pasif kaynaklar (paralel):
   * certspotter  - Certificate Transparency (JSON API)
-  * crtsh        - Certificate Transparency (JSON, yedek)
+  * crtsh        - Certificate Transparency (JSON, fallback)
   * hackertarget - Host search API (host,ip)
   * rapiddns     - HTML tablo (host, ip, kayit turu, tarih)
-  * urlscan      - URLScan.io tarama sonuclari (page.domain / task.domain)
+  * urlscan      - URLScan.io scan results (page.domain / task.domain)
   * wayback      - Wayback CDX (arsivlenmis hostlar)
 
 Aktif katman:
-  * DNS-over-HTTPS (Google + Cloudflare yedekli) ile A/AAAA/CNAME/MX/NS/TXT
-  * Istege bagli kelime listesi brute-force (wildcard tespiti ile)
+  * DNS-over-HTTPS (Google + Cloudflare fallback) for A/AAAA/CNAME/MX/NS/TXT
+  * Optional wordlist brute-force (with wildcard detection)
   * CNAME hedeflerine gore takeover adayi ipuclari
 """
 
@@ -54,8 +54,8 @@ DOH_ENDPOINTS = ["https://dns.google/resolve", "https://cloudflare-dns.com/dns-q
 DNS_TYPE_CODES = {"A": 1, "NS": 2, "CNAME": 5, "MX": 15, "TXT": 16, "AAAA": 28}
 DNS_CODE_TYPES = {v: k for k, v in DNS_TYPE_CODES.items()}
 
-# CNAME hedefi bu servislerden birine bakiyorsa alt alan adi ele gecirme (takeover)
-# adayi olabilir. Bu yalnizca bir IPUCUDUR; manuel dogrulama gerekir.
+# If a CNAME points to one of these services the subdomain may be a takeover
+# candidate. This is only a HINT; manual verification is required.
 TAKEOVER_FINGERPRINTS: dict[str, str] = {
     "github.io": "GitHub Pages",
     "githubusercontent.com": "GitHub Pages",
@@ -168,7 +168,7 @@ def _clean_host(value: str) -> str:
     if host.startswith("*."):
         host = host[2:]
     if host.startswith("www.") and host.count(".") > 2:
-        pass  # www'yu koru; ayri bir host olarak degerli olabilir
+        pass  # keep www; it can be valuable as a separate host
     if not host or len(host) > 253 or " " in host or "@" in host or "/" in host:
         return ""
     return host
@@ -199,7 +199,7 @@ def src_certspotter(domain: str, timeout: float) -> tuple[list[tuple[str, list[s
         timeout=timeout,
     )
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     names: list[str] = []
@@ -207,9 +207,9 @@ def src_certspotter(domain: str, timeout: float) -> tuple[list[tuple[str, list[s
         for entry in response.json():
             names.extend(entry.get("dns_names") or [])
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     hits = _hits_from_names(names, domain)
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_crtsh(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
@@ -219,7 +219,7 @@ def src_crtsh(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], l
         timeout=max(timeout, 10.0),
     )
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     names: list[str] = []
@@ -228,21 +228,21 @@ def src_crtsh(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], l
             for key in ("name_value", "common_name"):
                 names.extend(str(entry.get(key) or "").splitlines())
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     hits = _hits_from_names(names, domain)
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_hackertarget(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
     response = _get("https://api.hackertarget.com/hostsearch/", params={"q": domain}, timeout=timeout)
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     text = (response.text or "").strip()
     low = text.lower()
     if not text:
-        return [], "sonuc yok"
+        return [], "no results"
     if "error" in low[:80] or "api count exceeded" in low or "no results" in low:
         return [], text[:120]
     hits: list[tuple[str, list[str], list[str]]] = []
@@ -257,13 +257,13 @@ def src_hackertarget(domain: str, timeout: float) -> tuple[list[tuple[str, list[
         seen.add(host)
         ips = [parts[1]] if len(parts) > 1 and _valid_ip(parts[1]) else []
         hits.append((host, ips, []))
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_rapiddns(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
     response = _get(f"https://rapiddns.io/subdomain/{domain}", params={"full": "1"}, timeout=timeout)
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     root = parse_html(response.text or "")
@@ -283,7 +283,7 @@ def src_rapiddns(domain: str, timeout: float) -> tuple[list[tuple[str, list[str]
         elif rtype == "CNAME" and value:
             bucket["cnames"].add(value.lower().rstrip("."))
     hits = [(host, sorted(v["ips"]), sorted(v["cnames"])) for host, v in records.items()]
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_urlscan(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
@@ -293,15 +293,15 @@ def src_urlscan(domain: str, timeout: float) -> tuple[list[tuple[str, list[str],
         timeout=timeout, headers={"Accept": "application/json"},
     )
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code == 429:
-        return [], "HTTP 429 (hiz siniri)"
+        return [], "HTTP 429 (rate limited)"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     try:
         data = response.json()
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     records: dict[str, dict[str, set[str]]] = {}
     for item in data.get("results") or []:
         if not isinstance(item, dict):
@@ -325,7 +325,7 @@ def src_urlscan(domain: str, timeout: float) -> tuple[list[tuple[str, list[str],
             if _valid_ip(ip):
                 bucket["ips"].add(ip)
     hits = [(host, sorted(v["ips"]), []) for host, v in records.items()]
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_wayback(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
@@ -338,15 +338,15 @@ def src_wayback(domain: str, timeout: float) -> tuple[list[tuple[str, list[str],
         timeout=timeout,
     )
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code in (503, 504):
-        return [], f"HTTP {response.status_code} (gecici)"
+        return [], f"HTTP {response.status_code} (temporary)"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     try:
         rows = response.json()
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     hosts: set[str] = set()
     for row in rows[1:] if rows and isinstance(rows[0], list) and rows[0] and "original" in str(rows[0][0]).lower() else rows:
         raw = row[0] if isinstance(row, list) and row else (row if isinstance(row, str) else "")
@@ -356,11 +356,11 @@ def src_wayback(domain: str, timeout: float) -> tuple[list[tuple[str, list[str],
         if host and _in_scope(host, domain):
             hosts.add(host)
     hits = [(host, [], []) for host in sorted(hosts)]
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_subdomain_center(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
-    """subdomain.center API'si (JSON dizi). Yogunlukta 503 donebilir; kisa bir tekrar denenir."""
+    """subdomain.center API (JSON array). May return 503 when busy; retries once briefly."""
     import time as _time
 
     response = None
@@ -374,18 +374,18 @@ def src_subdomain_center(domain: str, timeout: float) -> tuple[list[tuple[str, l
             continue
         break
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code == 503:
-        return [], "HTTP 503 (sunucu yogun)"
+        return [], "HTTP 503 (server busy)"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     try:
         data = response.json()
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     names = [str(x) for x in data] if isinstance(data, list) else []
     hits = _hits_from_names(names, domain)
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 _CC_CACHE: dict[str, Any] = {"ts": 0.0, "collections": []}
@@ -413,10 +413,10 @@ def _cc_collections(timeout: float) -> list[dict[str, str]]:
 
 
 def src_commoncrawl(domain: str, timeout: float) -> tuple[list[tuple[str, list[str], list[str]]], str]:
-    """Common Crawl CDX indeksinde `*.domain` sorgusu ile arsivlenmis hostlari bulur."""
+    """Finds archived hosts via the Common Crawl CDX index using a `*.domain` query."""
     collections = _cc_collections(min(timeout, 10.0))
     if not collections:
-        return [], "koleksiyon listesi alinamadi"
+        return [], "could not fetch collection list"
     seen: set[str] = set()
     errors: list[str] = []
     for collection in collections[:3]:
@@ -426,7 +426,7 @@ def src_commoncrawl(domain: str, timeout: float) -> tuple[list[tuple[str, list[s
             timeout=timeout, headers={"Accept": "application/json"},
         )
         if response is None:
-            errors.append(f"{collection['id']}: ag hatasi")
+            errors.append(f"{collection['id']}: network error")
             continue
         if response.status_code != 200:
             errors.append(f"{collection['id']}: HTTP {response.status_code}")
@@ -446,7 +446,7 @@ def src_commoncrawl(domain: str, timeout: float) -> tuple[list[tuple[str, list[s
             break
     if seen:
         return [(h, [], []) for h in sorted(seen)], ""
-    return [], "; ".join(errors[:2]) or "sonuc yok"
+    return [], "; ".join(errors[:2]) or "no results"
 
 
 def _keyed_names(data: Any, keys: tuple[str, ...], domain: str) -> list[tuple[str, list[str], list[str]]]:
@@ -461,43 +461,43 @@ def _keyed_names(data: Any, keys: tuple[str, ...], domain: str) -> list[tuple[st
 
 def src_virustotal(domain: str, timeout: float, api_key: str = "") -> tuple[list[tuple[str, list[str], list[str]]], str]:
     if not api_key:
-        return [], "API anahtari yok"
+        return [], "API key not configured"
     response = _get(f"https://www.virustotal.com/api/v3/domains/{domain}/subdomains",
                     params={"limit": "40"}, timeout=timeout, headers={"x-apikey": api_key, "Accept": "application/json"})
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code in (401, 403):
-        return [], f"HTTP {response.status_code} (anahtar/limit)"
+        return [], f"HTTP {response.status_code} (key/limit)"
     if response.status_code == 429:
-        return [], "HTTP 429 (hiz siniri)"
+        return [], "HTTP 429 (rate limited)"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     try:
         payload = response.json()
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     names = [str((item.get("id") or "")) for item in (payload.get("data") or []) if isinstance(item, dict)]
     hits = _hits_from_names(names, domain)
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_otx(domain: str, timeout: float, api_key: str = "") -> tuple[list[tuple[str, list[str], list[str]]], str]:
     if not api_key:
-        return [], "API anahtari yok"
+        return [], "API key not configured"
     response = _get(
         f"https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns",
         timeout=timeout, headers={"X-OTX-API-KEY": api_key, "Accept": "application/json"},
     )
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code in (401, 403):
-        return [], f"HTTP {response.status_code} (anahtar)"
+        return [], f"HTTP {response.status_code} (key)"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     try:
         payload = response.json()
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     records: dict[str, dict[str, set[str]]] = {}
     for item in payload.get("passive_dns") or []:
         if not isinstance(item, dict):
@@ -516,26 +516,26 @@ def src_otx(domain: str, timeout: float, api_key: str = "") -> tuple[list[tuple[
             elif _valid_ip(address):
                 bucket["ips"].add(address)
     hits = [(h, sorted(v["ips"]), sorted(v["cnames"])) for h, v in records.items()]
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 def src_shodan(domain: str, timeout: float, api_key: str = "") -> tuple[list[tuple[str, list[str], list[str]]], str]:
     if not api_key:
-        return [], "API anahtari yok"
+        return [], "API key not configured"
     response = _get(f"https://api.shodan.io/dns/domain/{domain}", params={"key": api_key}, timeout=timeout,
                     headers={"Accept": "application/json"})
     if response is None:
-        return [], "ag hatasi"
+        return [], "network error"
     if response.status_code in (401, 403):
-        return [], f"HTTP {response.status_code} (anahtar)"
+        return [], f"HTTP {response.status_code} (key)"
     if response.status_code == 429:
-        return [], "HTTP 429 (hiz siniri)"
+        return [], "HTTP 429 (rate limited)"
     if response.status_code != 200:
         return [], f"HTTP {response.status_code}"
     try:
         payload = response.json()
     except ValueError:
-        return [], "JSON cozulemedi"
+        return [], "invalid JSON"
     records: dict[str, dict[str, set[str]]] = {}
     for sub in payload.get("subdomains") or []:
         raw = str(sub)
@@ -557,7 +557,7 @@ def src_shodan(domain: str, timeout: float, api_key: str = "") -> tuple[list[tup
         elif rtype == "CNAME" and value:
             bucket["cnames"].add(value.lower().rstrip("."))
     hits = [(h, sorted(v["ips"]), sorted(v["cnames"])) for h, v in records.items()]
-    return hits, "" if hits else "sonuc yok"
+    return hits, "" if hits else "no results"
 
 
 _SOURCE_FUNCS = {
@@ -583,7 +583,7 @@ SOURCE_NAMES = sorted(set(DEFAULT_SOURCES) | set(KEYED_SOURCES))
 # DNS-over-HTTPS cozumleyici
 # ---------------------------------------------------------------------------
 class DohResolver:
-    """Google ve Cloudflare DoH uclari uzerinden thread-safe, onbellekli DNS cozumleyici."""
+    """Thread-safe cached DNS resolver over Google and Cloudflare DoH endpoints."""
 
     def __init__(self, timeout: float = 6.0, endpoints: list[str] | None = None):
         self.timeout = timeout
@@ -631,7 +631,7 @@ class DohResolver:
         return out
 
     def resolve_host(self, host: str) -> dict[str, list[str]]:
-        """Bir host icin A/AAAA adreslerini ve CNAME zincirini dondurur."""
+        """Returns A/AAAA addresses and the CNAME chain for a host."""
         ips: list[str] = []
         cnames: list[str] = []
         for rtype in ("A", "AAAA"):
@@ -653,7 +653,7 @@ class DohResolver:
         return {"ips": ips, "cnames": cnames}
 
     def records(self, domain: str) -> dict[str, list[str]]:
-        """Apex alan adi icin temel DNS kayitlari."""
+        """Basic DNS records for the apex domain."""
         out: dict[str, list[str]] = {}
         for rtype in ("A", "AAAA", "CNAME", "MX", "NS", "TXT"):
             vals = self.values(domain, rtype)
@@ -671,16 +671,16 @@ class DohResolver:
 
 
 # ---------------------------------------------------------------------------
-# Brute-force ve takeover
+# Brute-force and takeover
 # ---------------------------------------------------------------------------
 def load_wordlist(path: str | Path | None = None) -> list[str]:
-    """Kelime listesini okur; yol verilmezse paket icindeki yerlesik listeyi kullanir."""
+    """Reads a wordlist; uses the bundled built-in list when no path is given."""
     if path:
         file_path = Path(path).expanduser()
     else:
         file_path = Path(__file__).with_name("data") / "subdomains.txt"
     if not file_path.exists():
-        raise FileNotFoundError(f"Kelime listesi bulunamadi: {file_path}")
+        raise FileNotFoundError(f"Wordlist not found: {file_path}")
     words: list[str] = []
     seen: set[str] = set()
     for line in file_path.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -708,7 +708,7 @@ def detect_wildcard(domain: str, resolver: DohResolver) -> dict[str, list[str]]:
 
 def brute_force_subdomains(domain: str, words: list[str], resolver: DohResolver, *, workers: int = 16,
                            wildcard: dict[str, list[str]] | None = None) -> tuple[list[tuple[str, list[str], list[str]]], int]:
-    """Kelime listesindeki adlari DoH ile cozer; wildcard kaynakli sahte sonuclari eler."""
+    """Resolves wordlist candidates over DoH and filters wildcard false positives."""
     wildcard = wildcard or {"ips": [], "cnames": []}
     wild_ips = set(wildcard.get("ips") or [])
     wild_cnames = set(wildcard.get("cnames") or [])
@@ -740,7 +740,7 @@ def brute_force_subdomains(domain: str, words: list[str], resolver: DohResolver,
 
 
 def takeover_hint(cnames: list[str]) -> tuple[bool, str]:
-    """CNAME hedeflerine gore olasi alt alan adi ele gecirme hizmetini dondurur."""
+    """Returns a likely subdomain takeover service based on CNAME targets."""
     for cname in cnames or []:
         low = (cname or "").lower().rstrip(".")
         for suffix, service in TAKEOVER_FINGERPRINTS.items():
@@ -757,7 +757,7 @@ def dns_bruteforce_available() -> bool:  # pragma: no cover - basit yardimci
 # Orkestrasyon
 # ---------------------------------------------------------------------------
 def _extract_dns_hosts(dns_info: dict[str, list[str]], domain: str) -> list[str]:
-    """NS/MX/CNAME/TXT (SPF include, a, mx, redirect) kayitlarindan domain'e ait hostlari cikarir."""
+    """Extracts in-scope hosts from NS/MX/CNAME/TXT records (SPF include, a, mx, redirect)."""
     found: set[str] = set()
     for rtype in ("NS", "MX", "CNAME", "TXT"):
         for value in dns_info.get(rtype) or []:
@@ -790,19 +790,19 @@ def enumerate_subdomains(
     api_keys: dict[str, str] | None = None,
     extra_hosts: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Pasif kaynaklar + DoH + istege bagli brute-force ile alt alan adlarini toplar.
+    """Collects subdomains using passive sources, DoH and optional brute-force.
 
-    Donen sozluk `recon.run_recon` tarafindan dogrudan kullanilir:
+    The returned dict is used directly by `recon.run_recon`:
       subdomains, subdomain_count, subdomain_details, dns, wildcard, bruteforce, sources...
-    `api_keys`: virustotal/otx/shodan gibi anahtarli kaynaklar icin {"virustotal": "...", ...}.
-    `extra_hosts`: disaridan (ornek: arama motoru sonuclarindan) eklenen hostlar -> "search" kaynagi.
+    `api_keys`: keys for keyed sources such as virustotal/otx/shodan, e.g. {"virustotal": "..."}.
+    `extra_hosts`: externally supplied hosts (e.g. from search results) -> "search" source.
     """
     started = time.monotonic()
     domain = normalize_domain(domain)
     if not domain:
         return {
             "domain": "", "subdomains": [], "subdomain_count": 0, "subdomain_details": [],
-            "subdomain_source": "", "subdomain_notes": "Gecersiz alan adi", "sources": {},
+            "subdomain_source": "", "subdomain_notes": "Invalid domain", "sources": {},
             "dns": {}, "wildcard": {"detected": False, "ips": [], "cnames": []},
             "bruteforce": {"enabled": False, "wordlist_size": 0, "checked": 0, "found": 0},
             "elapsed": 0.0,
@@ -862,7 +862,7 @@ def enumerate_subdomains(
     for source in requested:
         if source in _KEYED_FUNCS:
             if not api_keys.get(source):
-                source_status[source] = {"count": 0, "status": "skipped", "note": "API anahtari ayarli degil"}
+                source_status[source] = {"count": 0, "status": "skipped", "note": "API key not configured"}
                 continue
             runnable.append(source)
         elif source in _SOURCE_FUNCS:
@@ -887,11 +887,11 @@ def enumerate_subdomains(
             with lock:
                 source_status[source] = {
                     "count": len(hits),
-                    "status": "ok" if hits else ("error" if note and note not in ("sonuc yok",) else "empty"),
+                    "status": "ok" if hits else ("error" if note and note not in ("no results",) else "empty"),
                     "note": note,
                 }
 
-    # 1b) Disaridan gelen ek hostlar (ornek: arama motoru sonuclari)
+    # 1b) External extra hosts (e.g. from search-engine results)
     if extra_hosts:
         extra_hits = []
         for raw in extra_hosts:
@@ -901,7 +901,7 @@ def enumerate_subdomains(
         if extra_hits:
             merge(extra_hits, "search")
         source_status["search"] = {"count": len(extra_hits), "status": "ok" if extra_hits else "empty",
-                                   "note": "" if extra_hits else "arama sonuclarinda yeni host yok"}
+                                   "note": "" if extra_hits else "no new hosts from search results"}
 
     # 2) DoH cozumleyici + apex kayitlari
     active_resolver = resolver or DohResolver(timeout=min(max(timeout, 3.0), 8.0))
@@ -925,7 +925,7 @@ def enumerate_subdomains(
             merge([(h, [], []) for h in dns_hosts], "dns-records")
         source_status["dns-records"] = {"count": len(dns_hosts),
                                         "status": "ok" if dns_hosts else "empty",
-                                        "note": "" if dns_hosts else "DNS kayitlarinda ek host yok"}
+                                        "note": "" if dns_hosts else "no additional hosts in DNS records"}
 
     # 3) Brute-force (istege bagli)
     brute_info = {"enabled": bool(brute), "wordlist_size": 0, "checked": 0, "found": 0}
@@ -943,11 +943,11 @@ def enumerate_subdomains(
             brute_info["checked"] = checked
             brute_info["found"] = len(brute_hits)
             merge(brute_hits, "bruteforce")
-            source_status["bruteforce"] = {"count": len(brute_hits), "status": "ok" if brute_hits else "empty", "note": f"{checked} aday denendi"}
+            source_status["bruteforce"] = {"count": len(brute_hits), "status": "ok" if brute_hits else "empty", "note": f"{checked} candidates checked"}
         except Exception as exc:
             source_status["bruteforce"] = {"count": 0, "status": "error", "note": f"{type(exc).__name__}: {exc}"[:120]}
 
-    # 4) Bulunan hostlar icin guncel DNS cozumlemesi (A/AAAA/CNAME)
+    # 4) Current DNS resolution for discovered hosts (A/AAAA/CNAME)
     hostnames = [h for h in sorted(records) if h != domain]
     if resolve_dns and hostnames:
         targets = hostnames[:max_dns_hosts] if max_dns_hosts and max_dns_hosts > 0 else hostnames
@@ -993,7 +993,7 @@ def enumerate_subdomains(
         if status.get("status") == "error" and status.get("note"):
             notes.append(f"{source}: {status['note']}")
     if wildcard.get("detected"):
-        notes.append(f"wildcard DNS tespit edildi ({', '.join(wildcard.get('ips') or wildcard.get('cnames') or [])})")
+        notes.append(f"wildcard DNS detected ({', '.join(wildcard.get('ips') or wildcard.get('cnames') or [])})")
 
     return {
         "domain": domain,
@@ -1020,7 +1020,7 @@ __all__ = [
 
 
 def get_subdomains(domain: str, timeout: float = 15.0) -> tuple[list[str], str, str]:
-    """Geriye uyumlu sarmalayici: pasif kaynaklardan (host, kaynak, not) dondurur."""
+    """Backward-compatible wrapper: returns (hosts, sources, notes) from passive sources."""
     result = enumerate_subdomains(domain, timeout=timeout, resolve_dns=False)
     hosts = list(result["subdomains"])
     if result["dns"].get("A") or result["dns"].get("AAAA"):

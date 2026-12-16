@@ -1,4 +1,4 @@
-"""Yahoo Search (Bing altyapili) HTML motoru."""
+"""Yahoo Search (Bing-powered) HTML engine."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ class YahooEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(1.5, self.http.delay), rate_key="yahoo",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Yahoo ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Yahoo network error: {exc}", started=started, route="html")
         text = response.text or ""
         if response.status_code >= 400 and not text:
             return self.make_response(query, page, blocked=True, block_reason="http_error", started=started, route="html")

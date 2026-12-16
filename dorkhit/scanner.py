@@ -1,4 +1,4 @@
-"""Tarama orkestratoru: sorgu seti olusturma, paralel yurutme, derin kaynaklar, dogrulama, raporlama."""
+"""Scan orchestrator: query building, parallel execution, deep sources, smart relax, verify, CVE enrichment, reports."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 from rich.console import Console
 
 from .config import Config
+from .cve import enrich_scan_cves
 from .dorks.catalog import DorkCatalog
 from .engines import ChainEvent, EngineManager
 from .models import QueryItem, ScanSummary, SearchResult
@@ -21,12 +22,13 @@ from .query import (
     apply_exclusions, apply_scope, extract_query_info, normalize_query_text, relax_variants,
     scope_query_items, validate_query,
 )
-from .report import build_report_data, export_scan, render_events, render_scan_summary, render_results_table
+from .report import build_report_data, export_scan
 from .storage import Storage
+from .ui import render_cves, render_events, render_results, render_scan_summary
 from .utils import canonicalize_url, is_search_engine_url, normalize_domain, root_domain, truncate
 
 DEFAULT_RUN_OPTIONS: dict[str, Any] = {
-    "engine": "auto",
+    "engine": "quality",
     "pages": 1,
     "workers": 3,
     "limit_per_query": 0,
@@ -48,6 +50,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "label": "",
     "auto_report": True,
     "exclude_domains": [],
+    "cve_check": True,
 }
 
 
@@ -60,10 +63,10 @@ def _same_site(site: str, target: str) -> bool:
 
 
 def deep_domain(query: str, target: str | None) -> str:
-    """Bu sorgu icin arsiv/tarama indekslerinde aranacak alan adini belirler.
+    """Returns the domain to use for archive/index lookups, or '' when not applicable.
 
-    Ucuncu taraf sitelere (ornek: site:github.com "hedef.com") yonelen dork'larda
-    arsiv taramasi anlamsiz oldugu icin bos dondurur.
+    Third-party site dorks (e.g. site:github.com "example.com") are skipped because
+    archive URL filtering would not reflect the dork intent.
     """
     info = extract_query_info(query)
     if info.sites:
@@ -79,24 +82,29 @@ class Scanner:
                  console: Console | None = None, *, quiet: bool = False):
         self.config = config
         self.store = store
-        self.console = console or Console(stderr=False)
+        self.console = console or Console()
         self.quiet = quiet
         self.manager = manager or EngineManager(config)
         self._print_lock = threading.Lock()
         self._stream_lock = threading.Lock()
         self._stream_handle = None
 
-    # -- bildirim --------------------------------------------------------
+    # -- output helpers --------------------------------------------------
     def _notify(self, message: str, style: str = "") -> None:
+        """Single-line progress/log output (never wraps into adjacent results)."""
         if self.quiet:
             return
         with self._print_lock:
             try:
-                self.console.print(f"[{style}]{message}[/{style}]" if style else message)
+                width = max(40, self.console.width or 80)
+                clean = " ".join(str(message).split())
+                if len(clean) > width - 1:
+                    clean = clean[: width - 2].rstrip() + "…"
+                self.console.print(clean, style=style or None, markup=False, highlight=False, no_wrap=True, overflow="ellipsis", crop=True)
             except Exception:
                 pass
 
-    # -- sorgu seti olusturma -------------------------------------------
+    # -- query building --------------------------------------------------
     def build_target_queries(self, target: str, profile: str, options: dict[str, Any]) -> tuple[list[QueryItem], dict[str, Any]]:
         catalog = DorkCatalog(self.config)
         for path in options.get("dork_files") or []:
@@ -114,14 +122,13 @@ class Scanner:
         info["catalog_matches"] = len(dorks)
         items = scope_query_items(dorks, target)
         extra_queries: list[str] = list(options.get("extra_queries") or [])
-        for idx, raw in enumerate(extra_queries, start=1):
+        for raw in extra_queries:
             raw = raw.strip()
             if not raw:
                 continue
-            query = raw if re.search(r"\bsite:", raw, re.I) else f"site:{normalize_domain(target)} {raw}"
-            items.append(QueryItem(query=normalize_query_text(query), source="extra", title=raw[:60], category="Ek Sorgu"))
+            query = raw if re.search(r"(?:^|\s)site:", raw, re.I) else f"site:{normalize_domain(target)} {raw}"
+            items.append(QueryItem(query=normalize_query_text(query), source="extra", title=raw[:60], category="Extra query"))
 
-        # Gecersiz (error seviyeli) sorgulari at, tekrarlari birlestir
         exclusions = list(options.get("exclude_domains") or [])
         valid: list[QueryItem] = []
         seen: set[str] = set()
@@ -155,18 +162,16 @@ class Scanner:
         exclusions = list(options.get("exclude_domains") or [])
         for raw in queries:
             query = apply_exclusions(normalize_query_text(raw), exclusions)
-            if not query:
-                continue
-            if query in seen:
+            if not query or query in seen:
                 continue
             seen.add(query)
-            items.append(QueryItem(query=query, source="manual", title=truncate(query, 60), category="Manuel Sorgu"))
+            items.append(QueryItem(query=query, source="manual", title=truncate(query, 60), category="Manual query"))
         limit = int(options.get("limit_queries") or 0)
         if limit > 0:
             items = items[:limit]
         return items
 
-    # -- genel giris -----------------------------------------------------
+    # -- main entry ------------------------------------------------------
     def run(
         self,
         queries: list[QueryItem] | None = None,
@@ -179,7 +184,7 @@ class Scanner:
     ) -> ScanSummary:
         opts = dict(DEFAULT_RUN_OPTIONS)
         opts.update(options or {})
-        opts["engine"] = opts.get("engine") or "auto"
+        opts["engine"] = opts.get("engine") or "quality"
         opts["workers"] = max(1, int(opts.get("workers") or 1))
         opts["pages"] = max(1, int(opts.get("pages") or 1))
         opts["deep_limit"] = max(1, int(opts.get("deep_limit") or 100))
@@ -194,28 +199,27 @@ class Scanner:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self._stream_handle = path.open("a", encoding="utf-8")
             except OSError as exc:
-                self._notify(f"[!] JSONL akis dosyasi acilamadi: {exc}", "yellow")
+                self._notify(f"Could not open JSONL stream file: {exc}", "yellow")
                 self._stream_handle = None
 
         if resume_scan_id is not None:
             scan = self.store.get_scan(resume_scan_id)
             if scan is None:
-                raise ValueError(f"Devam ettirilecek tarama bulunamadi: #{resume_scan_id}")
+                raise ValueError(f"Scan to resume was not found: #{resume_scan_id}")
             scan_id = int(scan["id"])
             self.store.reset_incomplete(scan_id)
             self.store.update_scan(scan_id, status="running")
             pending = self.store.pending_queries(scan_id)
-            self._notify(f"[*] Tarama #{scan_id} devam ettiriliyor: {len(pending)} bekleyen sorgu", "cyan")
+            self._notify(f"Resuming scan #{scan_id}: {len(pending)} pending queries", "cyan")
         else:
             items = list(queries or [])
             scan_id = self.store.create_scan(kind, target, profile, opts, total_queries=len(items))
             if items:
                 self.store.add_queries(scan_id, items)
             pending = self.store.pending_queries(scan_id)
-            label = target or opts.get("label") or (items[0].query if items else "")
-            self._notify(f"[*] Tarama #{scan_id} basladi • {len(items)} sorgu • motor={opts['engine']} • "
-                         f"derin={'acik' if opts.get('deep') else 'kapali'}"
-                         + (f" • hedef={target}" if target else ""), "cyan")
+            deep_state = "on" if opts.get("deep") else "off"
+            target_text = f" · target {target}" if target else ""
+            self._notify(f"Scan #{scan_id} started · {len(items)} queries · engine={opts['engine']} · deep={deep_state}{target_text}", "cyan")
 
         total = len(pending)
         done = 0
@@ -235,31 +239,30 @@ class Scanner:
                             qrow = futures[future]
                             try:
                                 new_count, result_count, engines, status = future.result()
-                            except Exception as exc:  # guvenlik agi
+                            except Exception as exc:
                                 new_count, result_count, engines, status = 0, 0, [], "error"
                                 self.store.add_event(scan_id, qrow.get("id"), "", "error", f"{type(exc).__name__}: {exc}")
                             new_results += int(new_count)
                             done += 1
-                            suffix = f" • {', '.join(engines)}" if engines else ""
                             style = "green" if result_count else "dim"
                             if status == "blocked":
                                 style = "yellow"
-                            self._notify(f"[{done}/{total}] {truncate(qrow['query'], 78)} -> "
-                                         f"{result_count} sonuc{suffix} [{status}]", style)
+                            source_text = f" ({', '.join(engines[:3])})" if engines else ""
+                            self._notify(f"[{done}/{total}] {result_count:>3} results{source_text}  {qrow['query']}", style)
                 except KeyboardInterrupt:
                     interrupted = True
                     stop_event.set()
-                    self._notify("\n[!] Kesme sinyali alindi; calisan sorgular tamamlanana kadar bekleniyor...", "yellow")
+                    self._notify("Interrupt received; waiting for running queries to finish...", "yellow")
                     for pending_future in list(futures):
-                        pending_future.cancel()
+                        future.cancel()
 
         elapsed = time.monotonic() - started
 
-        # Dogrulama (kesilmediyse)
+        # Verification (skipped when interrupted)
         if opts.get("verify") and not interrupted:
             rows = [r for r in self.store.get_results(scan_id) if not r.get("verified_at")]
             if rows:
-                self._notify(f"[*] {len(rows)} sonuc HTTP ile dogrulaniyor...", "cyan")
+                self._notify(f"Verifying {len(rows)} results via HTTP...", "cyan")
                 from .enrich import verify_result_rows
                 try:
                     verify_result_rows(
@@ -270,7 +273,16 @@ class Scanner:
                     )
                 except KeyboardInterrupt:
                     interrupted = True
-                    self._notify("[!] Dogrulama kesildi.", "yellow")
+                    self._notify("Verification interrupted.", "yellow")
+
+        # CVE verification (no network calls when there are no CVE IDs)
+        cve_data: dict[str, Any] = {"summary": {"unique_cves": 0}, "cves": []}
+        if opts.get("cve_check", True) and not interrupted:
+            try:
+                cve_data = enrich_scan_cves(self.store, scan_id, self.config)
+            except Exception as exc:
+                self.store.add_event(scan_id, None, "cve", "error", f"CVE verification failed: {exc}")
+                cve_data = {"summary": {"unique_cves": 0, "error": str(exc)}, "cves": []}
 
         final_status = "interrupted" if interrupted else "done"
         try:
@@ -281,6 +293,8 @@ class Scanner:
         queries_state = self.store.get_query_counts(scan_id)
         stats["elapsed"] = round(elapsed, 2)
         stats["query_status"] = queries_state
+        stats["cves"] = cve_data.get("cves") or []
+        stats["cve_summary"] = cve_data.get("summary") or {}
         total_queries = sum(queries_state.values())
         done_queries = sum(v for k, v in queries_state.items() if k in ("done", "blocked", "error", "skipped"))
         results_total = len(self.store.get_results(scan_id))
@@ -298,10 +312,8 @@ class Scanner:
             formats = opts.get("report_formats") or ["html", "json", "csv", "md"]
             try:
                 output_files = export_scan(self.store, scan_id, out_dir, formats)
-                if not self.quiet:
-                    self._notify(f"[+] Raporlar yazildi: {out_dir}", "green")
             except Exception as exc:
-                self._notify(f"[!] Rapor yazilamadi: {exc}", "red")
+                self._notify(f"Could not write reports: {exc}", "red")
 
         if self._stream_handle is not None:
             try:
@@ -317,14 +329,13 @@ class Scanner:
             except Exception:
                 pass
 
-        summary = ScanSummary(
+        return ScanSummary(
             scan_id=scan_id, status=final_status, queries_total=total_queries, queries_done=done_queries,
             results_total=results_total, new_results=new_results, elapsed=round(elapsed, 2),
             stats=stats, output_files=output_files,
         )
-        return summary
 
-    # -- tek sorgu islemi ------------------------------------------------
+    # -- single query processing ----------------------------------------
     def _process_query(self, scan_id: int, qrow: dict[str, Any], opts: dict[str, Any],
                        stop_event: threading.Event) -> tuple[int, int, list[str], str]:
         if stop_event.is_set():
@@ -353,7 +364,6 @@ class Scanner:
                     local[key] = result
 
         try:
-            # 1) Arama motoru zinciri
             chain = self.manager.search_chain(
                 query, engine=opts["engine"], pages=opts["pages"],
                 limit=int(opts.get("limit_per_query") or 0),
@@ -370,7 +380,7 @@ class Scanner:
                     blocked_engines.append(name)
             errors.extend(chain.errors)
 
-            # 2) Akilli gevsetme (yetersiz sonuc varsa)
+            # Smart relaxation when too few results
             if opts.get("smart") and len(local) < int(opts.get("min_results") or 1):
                 variants = relax_variants(query, max_variants=int(opts.get("max_relaxed") or 2))
                 for variant in variants:
@@ -380,7 +390,7 @@ class Scanner:
                         variant, engine=opts["engine"], pages=1, limit=0,
                         allow_fallback=bool(opts.get("allow_fallback", True)),
                     )
-                    self.store.add_event(scan_id, query_id, "smart", "info", f"gevsetilmis sorgu: {variant}")
+                    self.store.add_event(scan_id, query_id, "smart", "info", f"relaxed query: {variant}")
                     for event in v_chain.events:
                         self.store.add_event(scan_id, query_id, event.engine, event.kind, event.message)
                     for result in v_chain.results:
@@ -393,7 +403,7 @@ class Scanner:
                     if len(local) >= max(int(opts.get("min_results") or 1), 1):
                         break
 
-            # 3) Derin kaynaklar (arsiv / tarama indeksi / kod)
+            # Deep sources (archives / scan indexes / code)
             if opts.get("deep") and not stop_event.is_set():
                 domain = deep_domain(query, opts.get("target") or None)
                 if domain:
@@ -410,13 +420,12 @@ class Scanner:
                             engines_used.append(result.engine)
                 else:
                     info = extract_query_info(query)
-                    reason = "ucuncu taraf site hedefle uyusmuyor" if info.sites else "hedef alan adi yok"
-                    self.store.add_event(scan_id, query_id, "deep", "info", f"arsiv kaynaklari atlandi ({reason})")
+                    reason = "third-party site does not match target" if info.sites else "no target domain"
+                    self.store.add_event(scan_id, query_id, "deep", "info", f"deep sources skipped ({reason})")
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
-            self.store.add_event(scan_id, query_id, "", "error", f"sorgu islenirken hata: {exc}")
+            self.store.add_event(scan_id, query_id, "", "error", f"query failed: {exc}")
 
-        # 4) Veritabanina yaz + JSONL akis
         new_count = 0
         for result in local.values():
             try:
@@ -433,41 +442,37 @@ class Scanner:
                 errors.append(f"db: {exc}")
 
         elapsed = time.monotonic() - started
-        if engines_used:
-            status = "done"
-        elif blocked_engines:
-            status = "blocked"
-        else:
-            status = "done"
+        status = "done" if engines_used else ("blocked" if blocked_engines else "done")
         error_text = "; ".join(errors[:3])
         self.store.finish_query(query_id, status, engines_used, len(local), error=error_text, elapsed=elapsed)
         return new_count, len(local), engines_used, status
 
-    # -- kolaylik: tek seferlik hedef taramasi ---------------------------
+    # -- convenience: single target scan ---------------------------------
     def scan_target(self, target: str, profile: str, options: dict[str, Any] | None = None) -> ScanSummary:
         opts = dict(DEFAULT_RUN_OPTIONS)
         opts.update(options or {})
         queries, build_info = self.build_target_queries(target, profile, opts)
         opts["label"] = target
         if not self.quiet:
-            self._notify(f"[*] Katalog: {build_info.get('catalog_matches', 0)} dork eslesti, "
-                         f"{build_info.get('total', 0)} gecerli sorgu hazir"
-                         + (f" ({build_info.get('skipped_invalid')} gecersiz atlandi)" if build_info.get("skipped_invalid") else ""),
-                         "cyan")
+            skipped = build_info.get("skipped_invalid") or 0
+            self._notify(f"Catalog: {build_info.get('catalog_matches', 0)} dorks matched, {build_info.get('total', 0)} valid queries"
+                         + (f" ({skipped} invalid skipped)" if skipped else ""), "cyan")
         return self.run(queries, options=opts, kind="target", target=target, profile=profile)
 
 
-def print_scan_result(store: Storage, summary: ScanSummary, console: Console, *, show_results: int = 20,
+def print_scan_result(store: Storage, summary: ScanSummary, console: Console, *, show_results: int = 15,
                       show_snippet: bool = False, events: bool = True) -> None:
-    """Bir tarama bittikten sonra konsol ozetini basar."""
+    """Prints a clean, compact result view for a finished scan."""
     data = build_report_data(store, summary.scan_id)
-    render_scan_summary(console, data)
+    console.print()
+    render_scan_summary(console, data, output_files=summary.output_files)
     results = data["results"]
     if results and show_results:
-        render_results_table(console, results, limit=show_results, show_snippet=show_snippet)
+        console.print()
+        render_results(console, results, limit=show_results, show_snippet=show_snippet)
+    cves = data["stats"].get("cves") or []
+    if cves:
+        console.print()
+        render_cves(console, {"summary": data["stats"].get("cve_summary") or {}, "cves": cves})
     if events:
         render_events(console, data["events"])
-    if summary.output_files:
-        console.print("\n[bold]Rapor dosyalari:[/bold]")
-        for path in summary.output_files:
-            console.print(f"  • {path}")

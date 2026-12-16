@@ -1,4 +1,4 @@
-"""Canli web panosu: SQLite'daki taramayi tarayicida otomatik yenilenen HTML olarak sunar."""
+"""Live web dashboard: serves a stored scan as auto-refreshing HTML."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def make_handler(store: Storage, scan_id: int | None):
             path = self.path.split("?", 1)[0]
             sid = _resolve_scan(store, scan_id)
             if sid is None:
-                self._send(404, b"<h1>DorkHit: henuz tarama yok.</h1>", "text/html; charset=utf-8")
+                self._send(404, b"<h1>DorkHit: no scans yet.</h1>", "text/html; charset=utf-8")
                 return
             try:
                 data = build_report_data(store, sid)
@@ -75,19 +75,19 @@ def serve_dashboard(store: Storage, scan_id: int | None, host: str = "127.0.0.1"
     console = console or Console()
     sid = _resolve_scan(store, scan_id)
     if sid is None:
-        console.print("[red]Gosterilecek tarama yok. Once bir arama/tarama yapin.[/red]")
+        console.print("[red]Nothing to show yet. Run a search or scan first.[/red]")
         return
     try:
         httpd = ReusableThreadingHTTPServer((host, port), make_handler(store, sid))
     except OSError as exc:
-        console.print(f"[red]Sunucu baslatilamadi ({host}:{port}): {exc}[/red]")
+        console.print(f"[red]Could not start server ({host}:{port}): {exc}[/red]")
         return
     actual_port = httpd.server_address[1]
-    console.print(f"[green]DorkHit canli pano:[/green] http://{host}:{actual_port}/  (tarama #{sid})")
-    console.print("[dim]Durdurmak icin Ctrl+C. Sayfa, tarama surerken 4 saniyede bir yenilenir.[/dim]")
+    console.print(f"[green]DorkHit live dashboard:[/green] http://{host}:{actual_port}/  (scan #{sid})")
+    console.print("[dim]Press Ctrl+C to stop. The page refreshes every 4 seconds while a scan is running.[/dim]")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        console.print("\n[yellow]Pano kapatiliyor...[/yellow]")
+        console.print("\n[yellow]Dashboard shutting down...[/yellow]")
     finally:
         httpd.server_close()

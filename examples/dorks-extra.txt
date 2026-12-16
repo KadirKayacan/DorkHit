@@ -1,16 +1,17 @@
-# DorkHit ozel dork dosyasi ornegi
-# Kullanim: dorkhit scan -t example.com --profile full --dork-file examples/dorks-extra.txt
-# veya:     dorkhit scan -t example.com --profile custom --dork-file examples/dorks-extra.txt --source builtin
+# Example custom dork file
+# Use with: dorkhit scan example.com --profile custom --dork-file examples/dorks-extra.txt
+# Plain lines are queries; optional "Title<TAB>Query" or "Title :: Query"; '|' is the OR operator.
+# Note: Turkish keywords in some queries are intentional (they match Turkish-language content).
 
-# Kategori: Kurumsal Sizintilar
+# Category: Corporate Leaks
 "gizli" | "ozeldir" | "kurum icidir" | "yalnizca yetkililer" filetype:pdf | filetype:docx
 site:{domain} "vergi numarasi" | "ticaret sicil" | "mutabakat" filetype:xlsx | filetype:pdf
 
-# Kategori: Modern Uygulama Yuzeyi
+# Category: Modern Application Surface
 site:{domain} inurl:/api/v3 | inurl:/graphql | inurl:/actuator/env
 site:{domain} intext:"NEXT_PUBLIC_" | intext:"VITE_" | intext:"REACT_APP_" ext:js
 site:{domain} inurl:".well-known/openid-configuration" | inurl:"oauth/token" | inurl:"/.well-known/jwks.json"
 
-# Kategori: Depolama ve Yedek
+# Category: Storage and Backups
 site:{domain} ext:tar.gz | ext:tgz | ext:zip | ext:7z inurl:backup | inurl:yedek | inurl:dump
 site:{domain} intitle:"index of" ("db" | "database" | "sql" | "yedek")

@@ -1,4 +1,4 @@
-"""Genel yardimcilar: URL normalizasyonu, domain cozumleme, oturumlar, hiz siniri."""
+"""Shared helpers: URL normalization, domain extraction, sessions and rate limiting."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def beautiful_host(url: str) -> str:
 
 
 def root_domain(host_or_url: str) -> str:
-    """Kabaca registrable domain dondurur (tldextract gerektirmez)."""
+    """Returns the approximate registrable domain (no tldextract dependency)."""
     host = beautiful_host(host_or_url) if "://" in host_or_url else host_or_url.strip().lower().strip(".")
     if not host:
         return ""
@@ -110,14 +110,14 @@ def _b64decode_maybe(value: str) -> str:
 
 
 def unwrap_url(url: str) -> str:
-    """Google/Bing/DuckDuckGo/Yahoo yonlendirme baglantilarini gercek URL'ye cevirir."""
+    """Resolves Google/Bing/DuckDuckGo/Yahoo redirect links to the real URL."""
     if not url:
         return ""
     url = html.unescape(url.strip().strip('"').strip("'"))
     if url.startswith("//"):
         url = "https:" + url
 
-    # Google'in goreli yonlendirmeleri: /url?q=... veya /goto?url=...
+    # Google relative redirects: /url?q=... or /goto?url=...
     if url.startswith(("/url?", "/goto?")):
         try:
             params = parse_qs(urlsplit(url).query)
@@ -204,7 +204,7 @@ def is_search_engine_url(url: str) -> bool:
 
 
 def canonicalize_url(url: str) -> str:
-    """Ayni sayfanin farkli izleme parametrelerini tek URL'de birlestirir."""
+    """Normalizes tracking parameters and variants of the same URL."""
     raw = unwrap_url(url)
     if not raw:
         return ""
@@ -236,13 +236,13 @@ def canonicalize_url(url: str) -> str:
 
 
 def clean_url(url: str) -> str:
-    """Gosterim icin yonlendirmeyi cozup gereksiz bosluklari temizler."""
+    """Resolves redirects and trims whitespace for display."""
     resolved = unwrap_url(url)
     return resolved or url.strip()
 
 
 def normalize_domain(value: str) -> str:
-    """Kullanicidan gelen 'https://Example.com/path' girdisini domain'e indirger."""
+    """Reduces user input like 'https://Example.com/path' to a domain."""
     value = (value or "").strip()
     if not value:
         return ""
@@ -281,7 +281,7 @@ def dedupe_preserve(items: list[str]) -> list[str]:
 
 
 class RateLimiter:
-    """Anahtar basina (ornegin motor adi) minimum bekleme suresi uygular."""
+    """Enforces a minimum delay per key (e.g. per engine)."""
 
     def __init__(self, default_interval: float = 1.5) -> None:
         self.default_interval = default_interval
@@ -314,7 +314,7 @@ class RateLimiter:
 
 @dataclass
 class ProxyPool:
-    """Round-robin proxy havuzu. Bos liste = dogrudan baglanti."""
+    """Round-robin proxy pool. An empty list means a direct connection."""
 
     proxies: list[str]
 
@@ -353,9 +353,9 @@ def human_duration(seconds: float) -> str:
     if seconds < 1:
         return f"{int(seconds * 1000)} ms"
     if seconds < 60:
-        return f"{seconds:.1f} sn"
+        return f"{seconds:.1f}s"
     minutes, sec = divmod(int(seconds), 60)
     if minutes < 60:
-        return f"{minutes} dk {sec} sn"
+        return f"{minutes}m {sec}s"
     hours, minutes = divmod(minutes, 60)
-    return f"{hours} sa {minutes} dk"
+    return f"{hours}h {minutes}m"

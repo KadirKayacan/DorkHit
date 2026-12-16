@@ -1,4 +1,4 @@
-"""Motor kayit defteri, cok katmanli geri cekilme zinciri ve `multi` fan-out modu."""
+"""Engine registry, multi-layer fallback chain and `multi` fan-out mode."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ ENGINE_CLASSES: dict[str, type[BaseEngine]] = {
     "qwant": QwantEngine,
     "wiby": WibyEngine,
 }
-# Geri cekilme zinciri sirasi (Google anahtari yoksa asagidaki AUTO_NO_GOOGLE kullanilir).
+# Fallback chain order (AUTO_NO_GOOGLE is used when Google has no API key/Playwright).
 AUTO_ORDER = [
     "google", "duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo",
     "startpage", "ecosia", "yandex", "qwant", "wiby",
@@ -58,7 +58,7 @@ AUTO_NO_GOOGLE = [
 ]
 MULTI_NAMES = {"multi", "all", "fanout", "hepsi", "birlestir", "combine"}
 QUALITY_NAMES = {"quality", "kalite", "best", "smart"}
-# Sifir gecmis varken motorlarin baslangic guven puanlari (quality motor secimi icin).
+# Initial confidence priors when there is no history (used by quality engine selection).
 ENGINE_PRIORS = {
     "google": 85.0, "duckduckgo": 90.0, "bing": 85.0, "searx": 80.0, "brave": 78.0,
     "mojeek": 72.0, "yahoo": 68.0, "startpage": 60.0, "ecosia": 58.0, "yandex": 55.0,
@@ -111,7 +111,7 @@ class _EngineRun:
 
 
 class EngineManager:
-    """Motorlari tembel olusturur, geri cekilme zincirini ve `multi` birlesimini yonetir."""
+    """Lazily creates engines and manages the fallback chain, `multi` and `quality` modes."""
 
     def __init__(self, config: Config, rate_limiter: RateLimiter | None = None):
         self.config = config
@@ -127,7 +127,7 @@ class EngineManager:
         self._stats_lock = threading.Lock()
         self._stats: dict[str, dict[str, float]] = self._load_stats()
 
-    # -- motor guvenilirlik istatistikleri (quality profili) -------------
+    # -- engine reliability statistics (quality profile) ----------------
     def _load_stats(self) -> dict[str, dict[str, float]]:
         try:
             if self._stats_path.exists():
@@ -155,7 +155,7 @@ class EngineManager:
 
     def update_engine_stats(self, name: str, *, results_count: int = 0, blocked: bool = False,
                             error: bool = False, empty: bool = False, elapsed: float = 0.0) -> None:
-        """Bir motor calistirmasinin sonucunu istatistiklere isler (quality siralamasi icin)."""
+        """Records the outcome of one engine run (used for quality ranking)."""
         name = normalize_engine_name(name)
         if name not in ENGINE_CLASSES:
             return
@@ -191,7 +191,7 @@ class EngineManager:
         return float(ENGINE_PRIORS.get(name, 50.0))
 
     def quality_scores(self) -> dict[str, float]:
-        """Motor basina 0-100 guvenilirlik puani: basari, engel/hata orani, hiz ve gecmis."""
+        """Reliability score per engine (0-130): success, block/error rate, speed and history."""
         now = time.monotonic()
         with self._stats_lock:
             stats = {k: dict(v) for k, v in self._stats.items()}
@@ -261,7 +261,7 @@ class EngineManager:
     def get_engine(self, name: str) -> BaseEngine:
         name = normalize_engine_name(name)
         if name not in ENGINE_CLASSES:
-            raise ValueError(f"Bilinmeyen motor: {name}. Gecerli motorlar: {', '.join(ENGINE_CLASSES)}")
+            raise ValueError(f"Unknown engine: {name}. Valid engines: {', '.join(ENGINE_CLASSES)}")
         with self._engine_lock:
             engine = self._engines.get(name)
             if engine is None:
@@ -271,7 +271,7 @@ class EngineManager:
         return engine
 
     def google_ready(self) -> bool:
-        """Google'in anahtar/playwright olmadan dogrudan kullanilabilme ihtimali."""
+        """Whether Google is likely usable without scraping (CSE keys or Playwright)."""
         if self.config.secret("keys.google_api_key") and self.config.secret("keys.google_cx"):
             return True
         if self.config.get("general.google_playwright", False):
@@ -307,7 +307,7 @@ class EngineManager:
                 return [order[0]]
             return order
         if name not in ENGINE_ALIASES and name not in ENGINE_CLASSES:
-            raise ValueError(f"Bilinmeyen motor: {engine}. Gecerli motorlar: quality, auto, multi, {', '.join(ENGINE_CLASSES)}")
+            raise ValueError(f"Unknown engine: {engine}. Valid engines: quality, auto, multi, {', '.join(ENGINE_CLASSES)}")
         canonical = normalize_engine_name(name)
         if not fallback:
             return [canonical]
@@ -317,7 +317,7 @@ class EngineManager:
             others = [e for e in others if e != "google"] + ["google"]
         return [canonical] + others
 
-    # -- tek motor calistirma (thread-safe) ------------------------------
+    # -- single engine run (thread-safe) ---------------------------------
     def _run_engine(self, engine_name: str, query: str, pages: int, limit: int,
                     respect_cooldown: bool = True) -> _EngineRun:
         started = time.monotonic()
@@ -331,13 +331,13 @@ class EngineManager:
                 cool_until = self._cooldowns.get(engine_name, 0.0)
             if cool_until > time.monotonic():
                 run.skipped = True
-                note("info", f"gecici olarak atlandi (cooldown {int(cool_until - time.monotonic())} sn)")
+                note("info", f"temporarily skipped (cooldown {int(cool_until - time.monotonic())}s)")
                 return run
         try:
             eng = self.get_engine(engine_name)
         except Exception as exc:
             run.errors.append(f"{engine_name}: {exc}")
-            note("error", f"motor baslatilamadi: {exc}")
+            note("error", f"engine failed to start: {exc}")
             self.update_engine_stats(engine_name, error=True, elapsed=time.monotonic() - started)
             return run
 
@@ -346,33 +346,33 @@ class EngineManager:
         for page in range(pages):
             try:
                 response: EngineResponse = eng.search(query, page=page, limit=10)
-            except Exception as exc:  # beklenmeyen motor hatasi zinciri kirmasin
+            except Exception as exc:  # an unexpected engine error must not break the chain
                 response = eng.make_response(query, page, error=f"{type(exc).__name__}: {exc}")
             if response.blocked:
                 run.blocked = True
-                note("blocked", f"sayfa {page + 1}: {response.block_reason or 'engellendi'}")
+                note("blocked", f"page {page + 1}: {response.block_reason or 'blocked'}")
                 if response.block_reason in BLOCK_COOLDOWN_REASONS:
                     with self._cooldown_lock:
                         self._cooldowns[engine_name] = time.monotonic() + self._cooldown_seconds
                 break
             if response.error:
                 run.errors.append(f"{engine_name}: {response.error}")
-                note("error", f"sayfa {page + 1}: {response.error}")
+                note("error", f"page {page + 1}: {response.error}")
                 break
             if not response.results:
                 if page == 0:
-                    note("info", "sonuc yok")
+                    note("info", "no results")
                 break
             raw_count = len(response.results)
             relevant = filter_relevant(response.results, query)
             if not relevant:
-                note("blocked", f"sayfa {page + 1}: ilgisiz sonuclar (motor zehirlenmis veya yanlis bolge olabilir)")
+                note("blocked", f"page {page + 1}: irrelevant results (engine may be poisoned or serving the wrong region)")
                 run.blocked = True
                 with self._cooldown_lock:
                     self._cooldowns[engine_name] = time.monotonic() + self._cooldown_seconds
                 break
             if len(relevant) < raw_count:
-                note("info", f"alaka filtresi: {raw_count - len(relevant)} ilgisiz sonuc elendi")
+                note("info", f"relevance filter: dropped {raw_count - len(relevant)} irrelevant results")
             with self._cooldown_lock:
                 self._cooldowns.pop(engine_name, None)
             added_this_page = 0
@@ -402,10 +402,10 @@ class EngineManager:
             elapsed=elapsed,
         )
         if ordered:
-            note("info", f"{len(ordered)} sonuc")
+            note("info", f"{len(ordered)} results")
         return run
 
-    # -- tek sorgu: zincir, multi fan-out veya quality -------------------
+    # -- single query: fallback chain, multi fan-out or quality ---------
     def search_chain(
         self,
         query: str,
@@ -453,9 +453,9 @@ class EngineManager:
                 self._merge_into(out, run.results, limit)
                 if engine_name not in out.engines_used:
                     out.engines_used.append(engine_name)
-                break  # Sonuc geldi; diger motorlari denemeye gerek yok.
+                break  # results found; no need to try other engines.
             if index + 1 < len(chain):
-                emit(engine_name, "fallback", f"sonraki motor: {chain[index + 1]}")
+                emit(engine_name, "fallback", f"next engine: {chain[index + 1]}")
             if limit and len(out.results) >= limit:
                 break
         out.elapsed = time.monotonic() - started
@@ -464,13 +464,13 @@ class EngineManager:
     def _search_quality(self, query: str, ranked: list[str], pages: int, limit: int,
                         allow_fallback: bool, out: ChainResult,
                         emit: Callable[[str, str, str], None]) -> None:
-        """Guvenilirlik puani en yuksek motorlari fan-out ile dener; sonuc yoksa alt tierlere duser."""
+        """Tries the highest-scoring engines in parallel; falls back to lower tiers when empty."""
         if not ranked:
             return
         top_n = max(1, int(self.config.get("general.quality_top_n", 4) or 4))
         scores = self.quality_scores()
         preview = ", ".join(f"{name}({int(scores.get(name, 0))})" for name in ranked[:max(top_n, 5)])
-        emit("quality", "info", f"kalite siralamasi: {preview}")
+        emit("quality", "info", f"quality ranking: {preview}")
         if not allow_fallback:
             tiers = [ranked[:1]]
         else:
@@ -479,9 +479,9 @@ class EngineManager:
             if not tier:
                 continue
             if tier_index > 0:
-                emit("quality", "fallback", f"ust tier sonuc vermedi; sonraki motorlar deneniyor: {', '.join(tier)}")
+                emit("quality", "fallback", f"top tier returned no results; trying next engines: {', '.join(tier)}")
             else:
-                emit("quality", "info", f"secilen motorlar: {', '.join(tier)}")
+                emit("quality", "info", f"selected engines: {', '.join(tier)}")
             self._search_multi(query, tier, pages, limit, out, emit)
             if out.results:
                 return
@@ -522,11 +522,11 @@ class EngineManager:
                     if engine_name not in out.engines_used:
                         out.engines_used.append(engine_name)
         if contribution:
-            emit("multi", "info", "birlestirilen sonuclar -> " + ", ".join(contribution))
+            emit("multi", "info", "merged results -> " + ", ".join(contribution))
 
     @staticmethod
     def _merge_into(out: ChainResult, results: list[SearchResult], limit: int) -> int:
-        """Sonuclari kanonik URL'ye gore birlestirir; eklenen tekil sonuc sayisini dondurur."""
+        """Merges results by canonical URL and returns the number of new unique results."""
         existing = {canonicalize_url(r.url) or r.url: r for r in out.results}
         added = 0
         for result in results:
@@ -562,7 +562,7 @@ class EngineManager:
             if resp.error:
                 events.append(ChainEvent(resp.source, "error", resp.error))
                 low = resp.error.lower()
-                if cooldown_key and (resp.blocked or any(m in low for m in ("http 5", "zaman butcesi", "http 429", "rate", "offline"))):
+                if cooldown_key and (resp.blocked or any(m in low for m in ("http 5", "time budget", "http 429", "rate", "offline"))):
                     with self._cooldown_lock:
                         self._deep_cooldowns[cooldown_key] = time.monotonic() + self._deep_cooldown_seconds
             elif resp.note and not resp.results:
@@ -576,7 +576,7 @@ class EngineManager:
             if resp.results:
                 with self._cooldown_lock:
                     self._deep_cooldowns.pop(cooldown_key, None)
-                events.append(ChainEvent(resp.source, "deep", f"{len(resp.results)} sonuc"))
+                events.append(ChainEvent(resp.source, "deep", f"{len(resp.results)} results"))
 
         def skip_cooled(source: str, cooldown_key: str) -> bool:
             if not cooldown_key:
@@ -585,7 +585,7 @@ class EngineManager:
                 until = self._deep_cooldowns.get(cooldown_key, 0.0)
             if until > time.monotonic():
                 events.append(ChainEvent(source, "info",
-                                         f"gecici olarak atlandi (kaynak cooldown {int(until - time.monotonic())} sn)"))
+                                         f"temporarily skipped (source cooldown {int(until - time.monotonic())}s)"))
                 return True
             return False
 
@@ -611,7 +611,7 @@ class EngineManager:
                     if token and not skip_cooled("github", "github"):
                         merge(github_code_search(info_term, token, limit=min(limit, 30)), "github")
                 else:
-                    events.append(ChainEvent(source, "info", "kod aramasi icin terim yok"))
+                    events.append(ChainEvent(source, "info", "no term for code search"))
             elif source == "github":
                 token = self.config.secret("keys.github_token")
                 info_term = _code_search_term(query, target)
@@ -619,7 +619,7 @@ class EngineManager:
                     if not skip_cooled("github", "github"):
                         merge(github_code_search(info_term, token, limit=min(limit, 30)), "github")
                 elif info_term:
-                    events.append(ChainEvent("github", "info", "GITHUB_TOKEN ayarli degil"))
+                    events.append(ChainEvent("github", "info", "GITHUB_TOKEN is not configured"))
         return combined, events
 
     # -- saglik ---------------------------------------------------------

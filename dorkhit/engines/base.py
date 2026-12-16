@@ -1,4 +1,4 @@
-"""Arama motoru soyut sinifi ve ortak yardimcilar."""
+"""Abstract search engine class and shared helpers."""
 
 from __future__ import annotations
 
@@ -32,14 +32,14 @@ class BaseEngine(ABC):
             resp = self.search("example.com", page=0, limit=5)
             elapsed = time.monotonic() - started
             if resp.blocked:
-                return EngineHealth(self.name, False, f"engellendi: {resp.block_reason}", 0, elapsed, True)
+                return EngineHealth(self.name, False, f"blocked: {resp.block_reason}", 0, elapsed, True)
             if resp.error:
                 return EngineHealth(self.name, False, resp.error[:160], len(resp.results), elapsed)
-            return EngineHealth(self.name, bool(resp.results), f"{len(resp.results)} sonuc", len(resp.results), elapsed)
+            return EngineHealth(self.name, bool(resp.results), f"{len(resp.results)} results", len(resp.results), elapsed)
         except Exception as exc:  # pragma: no cover - ag hatasi
             return EngineHealth(self.name, False, f"{type(exc).__name__}: {exc}"[:160], 0, time.monotonic() - started)
 
-    # -- yardimcilar -----------------------------------------------------
+    # -- helpers ---------------------------------------------------------
     def make_response(
         self,
         query: str,

@@ -1,11 +1,11 @@
 """Google motoru: resmi CSE API + HTTP (gbv=1 / goto baglantilari) + Playwright koprusu.
 
-Google 2026'da JS zorunlu ara sayfa ve /goto yonlendirmeleri nedeniyle dogrudan
+In 2026 Google requires JS on an interstitial page and uses /goto redirects, so direct
 HTML kazimayi zorlastirdi. DorkHit uc katman dener:
-  1. Programmable Search JSON API (GOOGLE_API_KEY + GOOGLE_CX)  -> en guvenilir
-  2. Playwright (gercek tarayici, kalici profil, istege bagli captcha köprüsü)
-  3. Dogrudan HTTP (gbv=1, AdsBot UA, curl_cffi TLS taklidi seçenekleri)
-Hepsi engellenirse EngineManager otomatik olarak diger motorlara ve arsiv
+  1. Programmable Search JSON API (GOOGLE_API_KEY + GOOGLE_CX)  -> most reliable
+  2. Playwright (real browser, persistent profile, optional captcha bridge)
+  3. Direct HTTP (gbv=1, AdsBot UA, curl_cffi TLS impersonation options)
+If all fail, EngineManager automatically falls back to other engines and archive
 kaynaklarina duser.
 """
 
@@ -27,7 +27,7 @@ VQD_RE = re.compile(r"vqd=[\"']?([\d\-A-Za-z]+)")
 
 
 def _nearest_result_container(h3) -> Any:
-    """h3 etiketinden yukari dogru sonuc kapsayicisini bulur."""
+    """Walks up from an h3 tag to find the result container."""
     node = h3.parent
     best = h3.parent
     depth = 0
@@ -43,7 +43,7 @@ def _nearest_result_container(h3) -> Any:
 
 
 def parse_google_html(html_text: str, *, query: str = "", page: int = 0) -> list[dict[str, str]]:
-    """Google HTML sonuclarindan (gbv=1, modern ve /goto) sonuc listesi cikarir."""
+    """Extracts results from Google HTML (gbv=1, modern markup and /goto redirects)."""
     if not html_text:
         return []
     root = parse_html(html_text)
@@ -61,7 +61,7 @@ def parse_google_html(html_text: str, *, query: str = "", page: int = 0) -> list
         seen.add(resolved)
         results.append({"url": resolved, "title": (title or "").strip(), "snippet": (snippet or "").strip()})
 
-    # 1) Klasik ve modern yapi: <a ...><h3>Baslik</h3></a>
+    # 1) Classic and modern markup: <a ...><h3>Title</h3></a>
     for h3 in root.find_all("h3"):
         anchor = None
         node = h3.parent
@@ -101,7 +101,7 @@ def parse_google_html(html_text: str, *, query: str = "", page: int = 0) -> list
     if results:
         return results
 
-    # 2) H3'suz yapilar: /url?q=, /goto?url= veya data-ved'li dis baglantilar
+    # 2) Structures without h3: /url?q=, /goto?url= or external links with data-ved
     for anchor in root.find_all("a"):
         href = anchor.get("href") or ""
         if not href:
@@ -199,7 +199,7 @@ class GoogleEngine(BaseEngine):
             if resp.ok and resp.results:
                 return resp
             if resp.ok and not resp.results:
-                # CSE calisti ama sonuc yok; diger yollari denemek indeks farkini yakalayabilir.
+                # CSE worked but returned no results; other routes may catch index differences.
                 last_blocked = None
                 last_error = ""
                 only_empty = resp
@@ -207,9 +207,9 @@ class GoogleEngine(BaseEngine):
                 only_empty = None
                 last_blocked = resp if resp.blocked else None
                 last_error = resp.error or last_error
-            # CSE hata verdi veya bos dondu -> sonraki katmanlar
+            # CSE failed or was empty -> try the next layers
             if resp.ok and not resp.results and not (self._playwright_available()):
-                # HTTPyi de dene; engellenirse bos CSE yanitini dondur.
+                # Also try HTTP; if blocked, return the empty CSE response.
                 http_resp = self._search_http(query, page, limit, started)
                 if http_resp.ok and http_resp.results:
                     return http_resp
@@ -236,7 +236,7 @@ class GoogleEngine(BaseEngine):
         if resp.ok and not resp.results:
             if only_empty is not None:
                 return only_empty
-            # HTTP calisti, sonuc yok (engel degil)
+            # HTTP worked but returned no results (not blocked)
             if not resp.blocked and not resp.error:
                 return resp
 
@@ -256,7 +256,7 @@ class GoogleEngine(BaseEngine):
             return only_empty
         if last_blocked is not None:
             return last_blocked
-        return self.make_response(query, page, error=last_error or "Google sonuc dondurmedi", started=started)
+        return self.make_response(query, page, error=last_error or "Google returned no results", started=started)
 
     # -- CSE -------------------------------------------------------------
     def _search_cse(self, query: str, page: int, limit: int, started: float) -> EngineResponse:
@@ -275,7 +275,7 @@ class GoogleEngine(BaseEngine):
                 params=params, timeout=self.http.timeout, retries=1, min_interval=0.4,
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"CSE ag hatasi: {exc}", started=started, route="cse")
+            return self.make_response(query, page, error=f"CSE network error: {exc}", started=started, route="cse")
         if response.status_code != 200:
             reason = ""
             message = (response.text or "")[:120]
@@ -296,7 +296,7 @@ class GoogleEngine(BaseEngine):
         try:
             data = response.json()
         except ValueError:
-            return self.make_response(query, page, error="CSE JSON cozulemedi", started=started, route="cse")
+            return self.make_response(query, page, error="CSE returned invalid JSON", started=started, route="cse")
         results = parse_google_cse(data, query=query, page=page)
         return self.make_response(query, page, results=results, started=started, route="cse")
 
@@ -353,12 +353,12 @@ class GoogleEngine(BaseEngine):
                 retries=2, min_interval=2.0 if page == 0 else 1.0, rate_key="google",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Google ag hatasi: {exc}", started=started, route="http")
+            return self.make_response(query, page, error=f"Google network error: {exc}", started=started, route="http")
         text = response.text or ""
         final_url = str(response.url)
         reason = detect_block_reason(text, final_url, response.status_code)
         if reason:
-            # Bazen consent duvari cerez ile asilir; bir kez daha dene.
+            # Consent walls can sometimes be passed with cookies; retry once.
             if reason == "consent_wall":
                 self.http.set_cookie("SOCS", "CAISHAgBEhJnd3NfMjAyNDAxMDEtMF9SQzIaAmVuIAEaBgiA_LyaBg", ".google.com")
                 try:
@@ -367,7 +367,7 @@ class GoogleEngine(BaseEngine):
                     text = response.text or ""
                     reason = detect_block_reason(text, str(response.url), response.status_code)
                 except NetworkError as exc:
-                    return self.make_response(query, page, error=f"Google ag hatasi: {exc}", started=started, route="http")
+                    return self.make_response(query, page, error=f"Google network error: {exc}", started=started, route="http")
             if reason:
                 return self.make_response(query, page, blocked=True, block_reason=reason, started=started,
                                           raw_count=0, route="http")
@@ -381,7 +381,7 @@ class GoogleEngine(BaseEngine):
         try:
             from playwright.sync_api import sync_playwright  # type: ignore
         except Exception as exc:
-            return self.make_response(query, page, error=f"Playwright yok: {exc}", started=started, route="playwright")
+            return self.make_response(query, page, error=f"Playwright not available: {exc}", started=started, route="playwright")
 
         url = search_url_for("google", query) + f"&hl=en&gl=us&num={max(10, min(limit, 20))}&start={page * 10}"
         profile_dir = str(self.config.cache_dir / "browser-profile")
@@ -431,7 +431,7 @@ class GoogleEngine(BaseEngine):
                 finally:
                     context.close()
         except Exception as exc:
-            return self.make_response(query, page, error=f"Playwright hatasi: {type(exc).__name__}: {exc}"[:180],
+            return self.make_response(query, page, error=f"Playwright error: {type(exc).__name__}: {exc}"[:180],
                                       started=started, route="playwright")
 
         results: list[SearchResult] = []

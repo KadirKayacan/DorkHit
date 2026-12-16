@@ -1,7 +1,7 @@
-"""Wiby motoru: kisisel/kucuk web sitelerine odakli bagimsiz bir dizin.
+"""Wiby engine: an independent index focused on personal/small websites.
 
 Google tarzi gelismis operatorleri desteklemez; anahtar kelime sorgularinda
-Google'in derinlerine gomdugu bagimsiz siteleri bulmak icin ek cesitlilik saglar.
+Adds diversity for finding small independent sites buried deep in Google.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ class WibyEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(2.0, self.http.delay), rate_key="wiby",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Wiby ag hatasi: {exc}", started=started, route="html")
+            return self.make_response(query, page, error=f"Wiby network error: {exc}", started=started, route="html")
         text = response.text or ""
         reason = detect_block_reason(text, str(response.url), response.status_code)
         if reason:

@@ -111,7 +111,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("pastebin.com", res.stdout)
 
     def test_results_and_report_from_saved_scan(self):
-        # API ile tarama olusturup CLI ile okuyalim
+        # Create a scan through the API and read it through the CLI
         code = f"""
 from dorkhit.config import load_config
 from dorkhit.storage import Storage
@@ -203,6 +203,54 @@ print(sid)
         self.assertIn("--wordlist", res.stdout)
         self.assertIn("--search-subs", res.stdout)
         self.assertIn("subdomaincenter", res.stdout)
+
+    def test_version_and_developer_credit(self):
+        res = run_cli(["--version"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("DorkHit", res.stdout)
+        self.assertIn("@kadirkayacan", res.stdout)
+        res = run_cli(["doctor", "--offline", "--json"], self.ws)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["info"]["developer"], "@kadirkayacan")
+
+    def test_recipes_and_find_commands(self):
+        res = run_cli(["recipes", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        recipes = json.loads(res.stdout)
+        names = {r["name"] for r in recipes}
+        self.assertIn("webcams", names)
+        self.assertIn("city-cameras", names)
+        self.assertIn("leaked-documents", names)
+        res = run_cli(["recipes", "webcams", "--json"], self.ws)
+        payload = json.loads(res.stdout)
+        self.assertGreater(len(payload["queries"]), 5)
+        self.assertTrue(all("Live" in q["query"] or "inurl" in q["query"] or "intitle" in q["query"] or "site:" in q["query"] for q in payload["queries"]))
+
+        # find preset, dry run, global
+        res = run_cli(["find", "webcams", "--dry-run", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["presets"], ["webcams"])
+        self.assertGreater(len(payload["queries"]), 5)
+        self.assertTrue(any("mjpg" in q["query"] for q in payload["queries"]))
+        # find preset scoped to a site: auto queries get site:, global-only ones are skipped
+        res = run_cli(["find", "city-cameras", "--site", "example.com", "--dry-run", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        queries = [q["query"] for q in json.loads(res.stdout)["queries"]]
+        self.assertTrue(queries)
+        self.assertTrue(all(q.startswith("site:example.com") for q in queries))
+        self.assertFalse(any("site:earthcam.com" in q for q in queries))
+
+        # plain-language builder through find
+        res = run_cli(["find", "--site", "example.com", "--keyword", "password", "--filetype", "pdf",
+                       "--title", "report", "--dry-run", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        query = json.loads(res.stdout)["queries"][0]["query"]
+        self.assertEqual(query, "site:example.com intitle:report filetype:pdf password")
+        # positional keywords without preset
+        res = run_cli(["find", "confidential", "--site", "example.com", "--dry-run", "--silent"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("site:example.com confidential", res.stdout)
 
     def test_engines_command(self):
         res = run_cli(["engines", "--json"], self.ws)

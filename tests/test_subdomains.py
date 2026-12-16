@@ -245,7 +245,7 @@ class SubdomainHelpersTests(unittest.TestCase):
         with mock.patch.object(subs, "_get", return_value=Resp(vt_payload)):
             hits, note = subs.src_virustotal("example.com", 5, "test-key")
         self.assertEqual(sorted(h[0] for h in hits), ["api.example.com", "cdn.example.com"])
-        self.assertEqual(subs.src_virustotal("example.com", 5, "")[1], "API anahtari yok")
+        self.assertEqual(subs.src_virustotal("example.com", 5, "")[1], "API key not configured")
 
         otx_payload = {"passive_dns": [
             {"hostname": "mail.example.com", "address": "1.2.3.4", "record_type": "A"},
@@ -376,6 +376,7 @@ class ReconTests(unittest.TestCase):
 
         with mock.patch("dorkhit.recon.enumerate_subdomains", return_value=enum), \
              mock.patch("dorkhit.recon.verify_url", side_effect=fake_verify), \
+             mock.patch("dorkhit.recon._tls_info", return_value={"issuer": "Test CA", "days_left": 42}), \
              mock.patch("dorkhit.recon.resolve_ip", return_value="1.2.3.4"), \
              mock.patch("dorkhit.recon.shodan_internetdb", return_value={"ports": [80, 443], "hostnames": [], "tags": ["cdn"], "vulns": [], "cpes": []}):
             data = run_recon(Cfg(), "example.com", live=True, check_shodan=True, timeout=3)

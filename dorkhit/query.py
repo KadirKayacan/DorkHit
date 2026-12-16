@@ -1,4 +1,4 @@
-"""Dork sorgu dili: ayristirma, dogrulama, hedefe uyarlama, genisletme, gevsetme."""
+"""Dork query language: parsing, validation, target scoping, expansion, relaxation."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from urllib.parse import quote_plus
 from .models import QueryItem
 from .utils import dedupe_preserve, normalize_domain, root_domain
 
-# Google destekli (veya tarihsel olarak bilinen) operatorler.
+# Operators supported by Google (or historically known).
 OPERATORS = {
     "site", "inurl", "allinurl", "intitle", "allintitle", "intext", "allintext",
     "filetype", "ext", "before", "after", "inanchor", "allinanchor", "cache",
@@ -31,7 +31,7 @@ class Token:
     kind: str          # op | phrase | term | lparen | rparen | pipe
     raw: str
     name: str = ""     # operator adi (kucuk harf)
-    value: str = ""    # operator degiskeni veya tirnaksiz ifade
+    value: str = ""    # operator operand or unquoted phrase
     negated: bool = False
 
 
@@ -122,7 +122,7 @@ def _tokenize(query: str) -> list[Token]:
         m = _OP_WORD_RE.match(raw)
         if m and m.group(2).lower() in OPERATORS and m.group(2).lower() != "around":
             neg, name, remainder = m.group(1), m.group(2).lower(), m.group(3)
-            # Gercek URL semasi mi? (ornek: http://...)
+            # Is this a real URL scheme? (e.g. http://...)
             if name in URL_SCHEMES and remainder.startswith("//"):
                 tokens.append(Token("term", raw))
                 continue
@@ -164,14 +164,14 @@ def validate_query(query: str) -> list[QueryIssue]:
     issues: list[QueryIssue] = []
     q = (query or "").strip()
     if not q:
-        return [QueryIssue("error", "Sorgu bos olamaz.")]
+        return [QueryIssue("error", "Query cannot be empty.")]
 
     # Tirnak dengesi (kacis karakterlerini atlayarak)
     unescaped = re.sub(r"\\.", "", q)
     if unescaped.count('"') % 2 == 1:
-        issues.append(QueryIssue("error", "Cift tirnaklar dengesiz; ifadeleri kapatin."))
+        issues.append(QueryIssue("error", "Unbalanced double quotes; close all phrases."))
 
-    # Tirnakli ifadelerin icindeki parantezler operator sayilmaz.
+    # Parentheses inside quoted phrases are not operators.
     no_quotes = re.sub(r'"(?:\\.|[^"\\])*"', '""', q)
     depth = 0
     min_depth = 0
@@ -182,38 +182,38 @@ def validate_query(query: str) -> list[QueryIssue]:
             depth -= 1
             min_depth = min(min_depth, depth)
     if depth != 0 or min_depth < 0:
-        issues.append(QueryIssue("error", "Parantezler dengesiz."))
+        issues.append(QueryIssue("error", "Unbalanced parentheses."))
 
     tokens = _tokenize(q)
     prev_kind = None
     for idx, tok in enumerate(tokens):
         next_kind = tokens[idx + 1].kind if idx + 1 < len(tokens) else None
         if tok.kind == "pipe" and (prev_kind in (None, "pipe", "lparen") or next_kind in (None, "pipe", "rparen")):
-            issues.append(QueryIssue("error", "'|' (OR) operatorunun her iki yaninda da ifade olmali."))
+            issues.append(QueryIssue("error", "The '|' (OR) operator needs an expression on both sides."))
         if tok.kind == "op":
             if not tok.value.strip():
-                issues.append(QueryIssue("error", f"'{tok.name}:' operatoru deger bekliyor."))
+                issues.append(QueryIssue("error", f"Operator '{tok.name}:' requires a value."))
             if tok.name in DEPRECATED_OPERATORS:
-                issues.append(QueryIssue("warning", f"'{tok.name}:' Google tarafindan kaldirildi; arsiv kaynaklari (deep) deneyin."))
+                issues.append(QueryIssue("warning", f"'{tok.name}:' is no longer supported by Google; try archive sources (--deep)."))
             if tok.name in ("filetype", "ext") and tok.value.startswith("."):
-                issues.append(QueryIssue("warning", f"'{tok.name}:{tok.value}' nokta iceriyor; 'filetype:pdf' gibi noktasiz yazin."))
+                issues.append(QueryIssue("warning", f"'{tok.name}:{tok.value}' contains a dot; write it without the dot, e.g. filetype:pdf."))
             if tok.name == "site" and ("/" in tok.value or tok.value.startswith("http")):
-                issues.append(QueryIssue("warning", "site: degeri yol/sema icermemeli; yalnizca alan adi veya *.alanadi yazin."))
+                issues.append(QueryIssue("warning", "site: value should be a domain or *.domain, not a URL/path."))
         elif tok.kind == "term":
             m = re.match(r"^-?([A-Za-z_][A-Za-z0-9_]*):(.*)$", tok.raw)
             if m and m.group(1).lower() not in OPERATORS and m.group(1).lower() not in URL_SCHEMES:
-                issues.append(QueryIssue("warning", f"Bilinmeyen operator olabilir: '{m.group(1)}:'"))
+                issues.append(QueryIssue("warning", f"Possible unknown operator: '{m.group(1)}:'"))
             if tok.raw in ("or", "Or", "oR"):
-                issues.append(QueryIssue("warning", "'OR' buyuk harfle yazilmali (aksi halde kelime sayilir)."))
+                issues.append(QueryIssue("warning", "'OR' must be uppercase (otherwise it is treated as a word)."))
         prev_kind = tok.kind
 
     if len(q) > 400:
-        issues.append(QueryIssue("warning", "Sorgu 400 karakterden uzun; bazi motorlar kisaltabilir."))
+        issues.append(QueryIssue("warning", "Query is longer than 400 characters; some engines may truncate it."))
     if tokens and all(t.kind == "term" and t.raw.startswith("-") for t in tokens):
-        issues.append(QueryIssue("warning", "Yalnizca negatif terimlerden olusan sorgu sonuc dondurmeyebilir."))
+        issues.append(QueryIssue("warning", "A query with only negative terms may return no results."))
 
     if "filetype:" in q.lower() and re.search(r"\bext:", q, re.I):
-        issues.append(QueryIssue("info", "filetype: ve ext: birlikte kullanilmis; ikisi de ayni amaca hizmet eder."))
+        issues.append(QueryIssue("info", "Both filetype: and ext: are used; they serve the same purpose."))
     return issues
 
 
@@ -276,10 +276,10 @@ def extract_query_info(query: str) -> QueryInfo:
 
 
 def _target_domain(target: str) -> str:
-    """Hedefi kapsam icin normalize eder.
+    """Normalizes a target for scoping.
 
-    Sema/yol iceren URL girdilerinde 'www.' atilir; ancak ciplak 'www.example.com'
-    hedefi (ornek: recon'dan gelen alt alan adi) korunur.
+    For URL inputs containing a scheme/path, 'www.' is stripped; a bare
+    'www.example.com' target (e.g. a subdomain from recon) is preserved.
     """
     raw = str(target or "").strip()
     if raw and "://" not in raw and "/" not in raw and raw.lower().startswith("www."):
@@ -313,7 +313,7 @@ def template_substitute(query: str, target: str | None) -> str:
 
 
 def apply_scope(query: str, target: str | None, mode: str = "site") -> str:
-    """Katalog dork'unu hedefe uyarlar: site:domain / inurl:domain / global."""
+    """Scopes a catalog dork to a target: site:domain / inurl:domain / global."""
     q = template_substitute(query, target).strip()
     if not target:
         return _WS_RE.sub(" ", q).strip()
@@ -347,7 +347,7 @@ def scope_query_items(dorks, target: str | None) -> list[QueryItem]:
 
 
 def expand_sites(query: str, sites: list[str], batch_size: int = 8, operator: str = "site") -> list[str]:
-    """Bir sorguyu site listesiyle (site:a OR site:b ...) seklinde parcalara boler."""
+    """Splits a query across a site list as batches (site:a OR site:b ...)."""
     cleaned = dedupe_preserve([normalize_domain(s) for s in sites if normalize_domain(s)])
     if not cleaned:
         return [query]
@@ -365,14 +365,14 @@ def _join_tokens(tokens: list[Token]) -> str:
 
 
 def relax_variants(query: str, max_variants: int = 3) -> list[str]:
-    """Sonuc gelmezse sorguyu kademeli olarak gevseten alternatifler uretir."""
+    """Generates progressively relaxed alternatives when results are scarce."""
     original = _WS_RE.sub(" ", (query or "").strip())
     if not original or max_variants <= 0:
         return []
     tokens = _tokenize(original)
     candidates: list[str] = []
 
-    # 1) Tarih filtrelerini at, yumusak operatorleri duz kelimeye cevir.
+    # 1) Drop date filters and turn soft operators into plain words.
     step1: list[Token] = []
     for tok in tokens:
         if tok.kind == "op" and tok.name in DATE_OPS and not tok.negated:
@@ -385,7 +385,7 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
         step1.append(tok)
     candidates.append(_join_tokens(step1))
 
-    # 2) Icerik kisitlarini (filetype/ext) at, site + anahtar kelimeler kalsin.
+    # 2) Drop content restrictions (filetype/ext); keep site + keywords.
     step2: list[Token] = []
     for tok in step1:
         if tok.kind == "op" and tok.name in ("filetype", "ext") and not tok.negated:
@@ -393,7 +393,7 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
         step2.append(tok)
     candidates.append(_join_tokens(step2))
 
-    # 3) site: kisitini kaldir, ayni dokuyu evrensel ara.
+    # 3) Remove the site: restriction to search the same pattern globally.
     step3: list[Token] = []
     for tok in step2:
         if tok.kind == "op" and tok.name == "site" and not tok.negated:
@@ -401,7 +401,7 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
         step3.append(tok)
     candidates.append(_join_tokens(step3))
 
-    # 4) Ifadelerdeki tirnaklari kaldir (es anlamli kelimeler daha genis eslesir).
+    # 4) Remove quotes from phrases (individual words match more broadly).
     step4: list[Token] = []
     for tok in step3:
         if tok.kind == "phrase":
@@ -411,7 +411,7 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
         step4.append(tok)
     candidates.append(_join_tokens(step4))
 
-    # 5) Son care: yalnizca anahtar kelimeler (VE/OR baglaclarini koru).
+    # 5) Last resort: keywords only.
     info = extract_query_info(original)
     if info.keywords:
         candidates.append(" ".join(f'"{k}"' if " " in k else k for k in info.keywords[:4]))
@@ -422,7 +422,7 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
         cand = _WS_RE.sub(" ", (cand or "").strip())
         if not cand or cand in seen:
             continue
-        # Sadece anlamsiz kisaltmalari (ornek: tek basina "site:x") atla.
+        # Skip meaningless shortcuts (e.g. a bare "site:x").
         if re.fullmatch(r"(-?\w+:\S+\s*)+", cand) and not extract_query_info(cand).keywords:
             continue
         seen.add(cand)
@@ -433,7 +433,7 @@ def relax_variants(query: str, max_variants: int = 3) -> list[str]:
 
 
 def apply_exclusions(query: str, excludes: list[str] | None) -> str:
-    """Sorguya `-site:domain` dislamalarini ekler (zaten varsa tekrar eklemez)."""
+    """Appends `-site:domain` exclusions to a query (skips duplicates)."""
     q = normalize_query_text(query)
     if not excludes:
         return q
@@ -457,7 +457,7 @@ def apply_exclusions(query: str, excludes: list[str] | None) -> str:
 
 
 def _quote_value(value: str) -> str:
-    """Operator degeri bosluk veya ozel karakter iceriyorsa tirnaklar."""
+    """Quotes an operator value when it contains whitespace or special characters."""
     value = str(value).strip()
     if not value:
         return ""
@@ -487,7 +487,7 @@ def build_query(
     after: str | None = None,
     extra: list[str] | None = None,
 ) -> str:
-    """Operatörlerden gecerli bir Google dork sorgusu kurar (dork olusturucu)."""
+    """Builds a valid Google dork query from operators (dork builder)."""
     parts: list[str] = []
 
     sites = [site] if isinstance(site, str) else list(site or [])
@@ -570,7 +570,7 @@ def build_query(
 
 
 def _transform_unquoted(text: str, fn) -> str:
-    """Cift tirnakli ifadelerin disindaki bolumlere fn uygular."""
+    """Applies fn only to text outside double-quoted phrases."""
     out: list[str] = []
     i = 0
     n = len(text)
@@ -603,7 +603,7 @@ def _transform_unquoted(text: str, fn) -> str:
 
 
 def operator_variants(query: str, max_variants: int = 5) -> list[str]:
-    """Ayni anlama gelen farkli Google yazim varyantlari uretir (ext/filetype, OR/| ...)."""
+    """Generates equivalent Google syntax variants (ext/filetype, OR/|, site:www)."""
     original = normalize_query_text(query)
     if not original or max_variants <= 0:
         return []
@@ -671,7 +671,7 @@ def generate_dorks(
     limit: int = 100,
     include_operators: bool = True,
 ) -> list[QueryItem]:
-    """Anahtar kelime/uzanti/hedeften otomatik dork seti uretir."""
+    """Generates a dork set from keywords, file extensions and an optional target."""
     kws = dedupe_preserve([k.strip() for k in (keywords or []) if k and k.strip()])
     exts = dedupe_preserve([e.strip().lstrip(".").lower() for e in (filetypes or []) if e and e.strip()])
     domain = normalize_domain(target) if target else ""
@@ -679,7 +679,7 @@ def generate_dorks(
 
     items: list[QueryItem] = []
 
-    def add(title: str, query: str, category: str = "Uretilmis", severity: str = "medium") -> None:
+    def add(title: str, query: str, category: str = "Generated", severity: str = "medium") -> None:
         if len(items) >= limit:
             return
         query = _WS_RE.sub(" ", query).strip()
@@ -689,20 +689,20 @@ def generate_dorks(
     for kw in kws:
         quoted = f'"{kw}"' if " " in kw else kw
         if include_operators:
-            add(f"{kw} - baslikta", f'{prefix}intitle:{quoted}', "Uretilmis / Baslik")
-            add(f"{kw} - URL'de", f'{prefix}inurl:{quoted}', "Uretilmis / URL")
-            add(f"{kw} - metinde", f'{prefix}intext:{quoted}', "Uretilmis / Metin")
-            add(f"{kw} - tam ifade", f"{prefix}{quoted}".strip(), "Uretilmis / Genel")
-            add(f"{kw} - dizin listeleme", f'{prefix}intitle:"index of" {quoted}', "Uretilmis / Dizin")
-            add(f"{kw} - yapilandirma/anahtar", f'{prefix}{quoted} (ext:env OR ext:ini OR ext:conf OR ext:cfg OR ext:yml OR ext:yaml)', "Uretilmis / Yapilandirma", "high")
+            add(f"{kw} - title", f'{prefix}intitle:{quoted}', "Generated / Title")
+            add(f"{kw} - URL", f'{prefix}inurl:{quoted}', "Generated / URL")
+            add(f"{kw} - page text", f'{prefix}intext:{quoted}', "Generated / Text")
+            add(f"{kw} - exact term", f"{prefix}{quoted}".strip(), "Generated / General")
+            add(f"{kw} - directory listing", f'{prefix}intitle:"index of" {quoted}', "Generated / Directory")
+            add(f"{kw} - config / key", f'{prefix}{quoted} (ext:env OR ext:ini OR ext:conf OR ext:cfg OR ext:yml OR ext:yaml)', "Generated / Config", "high")
         for ext in exts:
-            add(f"{kw} - {ext} dosyalari", f"{prefix}{quoted} filetype:{ext}", "Uretilmis / Dosya")
-    # Dosya uzantilari tek basina da anlamli
+            add(f"{kw} - {ext} files", f"{prefix}{quoted} filetype:{ext}", "Generated / File")
+    # File extensions are also useful on their own
     if exts and include_operators:
         doc_kws = " OR ".join(quoted_or_word(k) for k in (kws[:3] or ["gizli", "confidential", "internal"]))
-        add("Dosya uzantisi taramasi", f"{prefix}({doc_kws}) ({' OR '.join(f'filetype:{e}' for e in exts[:8])})", "Uretilmis / Dosya")
+        add("File extension scan", f"{prefix}({doc_kws}) ({' OR '.join(f'filetype:{e}' for e in exts[:8])})", "Generated / File")
     if not items and domain:
-        add("Hedef genel", f"site:{domain}", "Uretilmis / Genel")
+        add("Target overview", f"site:{domain}", "Generated / General")
     return items
 
 
@@ -711,7 +711,7 @@ def quoted_or_word(text: str) -> str:
 
 
 def search_url(query: str, engine: str = "google") -> str:
-    """Raporlarda tiklanabilir arama baglantisi uretir."""
+    """Builds a clickable search URL for reports."""
     q = quote_plus(query)
     engine = (engine or "google").lower()
     templates = {

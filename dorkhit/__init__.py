@@ -1,5 +1,7 @@
-"""DorkHit - cok katmanli, coklu motorlu, arsiv destekli OSINT / dorking araci."""
+"""DorkHit - advanced Google dorking and OSINT suite."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __app_name__ = "DorkHit"
-__tagline__ = "Google sinirlarina takilmayan cok katmanli dorking ve OSINT motoru"
+__developer__ = "kadirkayacan"
+__developer_handle__ = "@kadirkayacan"
+__tagline__ = "Advanced Google Dorking & OSINT Suite"

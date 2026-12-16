@@ -1,10 +1,9 @@
-# Ornek DorkHit yapilandirmasi
-# Kopyalayin: ~/.dorkhit/config.toml
-# veya:        dorkhit --config ./examples/config.toml ...
+# Example DorkHit configuration
+# Copy to ~/.dorkhit/config.toml or run: dorkhit --config ./examples/config.toml ...
 
 [general]
-engine = "quality"          # quality|auto|multi|google|duckduckgo|...
-quality_top_n = 4           # quality modunda ilk tierde paralel sorgulanacak motor sayisi
+engine = "quality"          # quality | auto | multi | google | duckduckgo | ...
+quality_top_n = 4           # engines queried in parallel in the first quality tier
 pages = 1
 delay = 1.5
 timeout = 15
@@ -28,19 +27,19 @@ auto_report = true
 engine_cooldown = 180
 deep_cooldown = 300
 multi_workers = 6
-# multi modunda sorgulanacak motorlar (bos birakilirsa tum motorlar)
 multi_engines = ["google", "duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo", "startpage", "ecosia", "yandex", "qwant", "wiby"]
 
 [keys]
-google_api_key = ""
-google_cx = ""
-github_token = ""
-shodan_api_key = ""        # InternetDB anahtarsiz calisir; bu anahtar Shodan DNS alt alan adi kaynagini da acar
-virustotal_api_key = ""    # opsiyonel: VirusTotal alt alan adi kaynagi
-otx_api_key = ""           # opsiyonel: AlienVault OTX pasif DNS kaynagi
+google_api_key = ""        # Google Programmable Search API key (free tier)
+google_cx = ""             # Programmable Search Engine ID (cx)
+github_token = ""          # GitHub code search
+shodan_api_key = ""        # Shodan DNS subdomain source (InternetDB is keyless)
+virustotal_api_key = ""    # VirusTotal subdomain source
+otx_api_key = ""           # AlienVault OTX passive DNS source
+nvd_api_key = ""           # Higher NVD rate limit for CVE verification
 
 [searx]
-hosts = []
+hosts = []                 # e.g. ["https://searx.example.org"] - tried first
 
 [output]
 format = "table"

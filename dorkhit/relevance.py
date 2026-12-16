@@ -1,9 +1,8 @@
-"""Motor sonuclari icin alaka/zehir kontrolu.
+"""Relevance and poisoning check for engine results.
 
-Bazi motorlar (ozellikle veri merkezi IP'lerinde Bing) sorguyu umursamadan
-alakasiz sonuc dondurebilir. Bu modul sorgunun site/filetype/anahtar kelime
-kisitlarina uymayan sonuclari eler; motor tamamen alakasizsa zincirin sonraki
-motora gecmesini saglar.
+Some engines (notably Bing from data-center IPs) may ignore the query and return
+unrelated pages. This module drops results that violate site/filetype/keyword
+constraints and lets the chain move on when an engine returns only noise.
 """
 
 from __future__ import annotations
@@ -62,7 +61,7 @@ def _keyword_tokens(keywords: list[str]) -> list[str]:
 
 
 def filter_relevant(results: list[SearchResult], query: str) -> list[SearchResult]:
-    """Sorgu kisitlarina uyan sonuclari dondurur. Kisit yoksa hepsini dondurur."""
+    """Returns results matching the query constraints; returns all when unconstrained."""
     if not results:
         return []
     info = extract_query_info(query)
@@ -79,7 +78,7 @@ def filter_relevant(results: list[SearchResult], query: str) -> list[SearchResul
         if info.excluded_sites and any(_host_matches(host, site) for site in info.excluded_sites):
             continue
         if info.sites and not any(_host_matches(host, site) for site in info.sites):
-            # Bazi sonuclarda domain bos olabilir; URL'den turet
+            # Some results may lack domain; derive it from the URL
             host2 = (urlsplit(result.url or "").hostname or "").lower()
             if not any(_host_matches(host2, site) for site in info.sites):
                 continue

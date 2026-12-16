@@ -94,7 +94,7 @@ class EngineChainTests(unittest.TestCase):
         self.assertEqual([r.url for r in result.results], ["https://example.org/ftp/"])
         self.assertEqual(result.engines_used, ["searx"])
         self.assertIn("bing", result.blocked_engines)
-        self.assertTrue(any("ilgisiz" in e.message for e in result.events))
+        self.assertTrue(any("irrelevant" in e.message for e in result.events))
 
     def test_partial_relevance_filter(self):
         self._install("bing", {0: {"results": [
@@ -103,7 +103,7 @@ class EngineChainTests(unittest.TestCase):
         ]}})
         result = self.manager.search_chain("site:example.com admin", engine="bing", pages=1, allow_fallback=False)
         self.assertEqual([r.url for r in result.results], ["https://example.com/admin"])
-        self.assertTrue(any("alaka filtresi" in e.message for e in result.events))
+        self.assertTrue(any("relevance filter" in e.message for e in result.events))
 
     def test_pagination_and_merge_across_pages(self):
         self._install("duckduckgo", {
@@ -131,10 +131,10 @@ class EngineChainTests(unittest.TestCase):
         for name in ("duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo", "startpage", "ecosia", "yandex", "qwant", "wiby"):
             self.assertIn(name, chain)
         auto = self.manager.resolve_chain("auto", fallback=True)
-        self.assertEqual(auto[0], "duckduckgo")  # Google anahtari yokken hizli motor once
+        self.assertEqual(auto[0], "duckduckgo")  # without Google keys, fast engines come first
         self.assertIn("google", auto)
         self.assertEqual(auto[-1], "google")
-        # multi modu: yapilandirilan motor listesini dondurur
+        # multi mode returns the configured engine list
         self.cfg.set("general.multi_engines", ["brave", "qwant", "wiby", "bilinmeyen"])
         self.assertEqual(self.manager.resolve_chain("multi", fallback=True), ["brave", "qwant", "wiby"])
         self.assertEqual(self.manager.resolve_chain("hepsi", fallback=False), ["brave", "qwant", "wiby"])
@@ -160,7 +160,7 @@ class EngineChainTests(unittest.TestCase):
         self.assertEqual(shared.snippet, "admin shared")
         self.assertEqual(result.engines_used, ["duckduckgo", "bing"])
         self.assertIn("brave", result.blocked_engines)
-        self.assertTrue(any(e.engine == "multi" and "birlestirilen" in e.message for e in result.events))
+        self.assertTrue(any(e.engine == "multi" and "merged results" in e.message for e in result.events))
         self.assertEqual(len(ddg.calls), 1)
         self.assertEqual(len(bing.calls), 1)
 
@@ -170,7 +170,7 @@ class EngineChainTests(unittest.TestCase):
         self._install("bing", {0: {"results": [("https://example.com/2", "2", "admin"), ("https://example.com/3", "3", "admin")]}})
         result = self.manager.search_chain("site:example.com admin", engine="multi", pages=1, limit=2)
         self.assertEqual(len(result.results), 2)
-        # Engellerden sonra cooldown: multi modu da cooldown'a uyar
+        # After blocks, cooldown applies to multi mode too
         self._install("brave", {"blocked": "captcha"})
         self.cfg.set("general.multi_engines", ["brave"])
         first = self.manager.search_chain("site:example.com admin", engine="multi", pages=1)
@@ -181,7 +181,7 @@ class EngineChainTests(unittest.TestCase):
 
 
 class FakeManager:
-    """Scanner testleri icin agsiz motor yoneticisi."""
+    """Network-free fake engine manager for scanner tests."""
 
     def __init__(self, responses, deep_results=None):
         self.responses = responses  # query -> list[SearchResult] | ("blocked", reason)
@@ -207,15 +207,15 @@ class FakeManager:
         out.results = results
         if results:
             out.engines_used = ["fake"]
-            out.events.append(ChainEvent("fake", "info", f"{len(results)} sonuc"))
+            out.events.append(ChainEvent("fake", "info", f"{len(results)} results"))
         else:
-            out.events.append(ChainEvent("fake", "info", "sonuc yok"))
+            out.events.append(ChainEvent("fake", "info", "no results"))
         return out
 
     def deep_search(self, query, *, target=None, sources=None, limit=100):
         self.deep_calls.append((query, target))
         results = list(self.deep_results.get(query, []))
-        events = [ChainEvent("wayback", "deep", f"{len(results)} sonuc")] if results else []
+        events = [ChainEvent("wayback", "deep", f"{len(results)} results")] if results else []
         return results, events
 
 
@@ -249,7 +249,7 @@ class ScannerTests(unittest.TestCase):
         }
         items = [
             QueryItem(query="site:example.com ext:env", category="Sirlar", severity="critical"),
-            QueryItem(query="site:example.com ext:sql", category="Yedek"),
+            QueryItem(query="site:example.com ext:sql", category="Backups"),
         ]
         summary = scanner.run(items, options=opts, kind="target", target="example.com", profile="full")
         self.assertEqual(summary.status, "done")
@@ -288,16 +288,16 @@ class ScannerTests(unittest.TestCase):
         self.assertIn("https://example.com/old/backup.zip", urls)
         secret_row = next(r for r in rows if r["url"].endswith("/config/.env"))
         self.assertEqual(secret_row["metadata"].get("relaxed_from"), 'site:example.com "secret"')
-        # Derin kaynak yalnizca hedefle uyumlu sorgular icin cagrilmali; ucuncu taraf site atlanir
+        # Deep sources run only for queries in scope of the target; third-party sites are skipped
         deep_queries = [q for q, _ in manager.deep_calls]
         self.assertEqual(deep_queries, ['site:example.com "secret"', "site:example.com backup"])
         self.assertTrue(all(target == "example.com" for _, target in manager.deep_calls))
         events = self.store.get_events(summary.scan_id)
-        self.assertTrue(any("gevsetilmis" in e["message"] for e in events))
-        self.assertTrue(any("arsiv kaynaklari atlandi" in e["message"] for e in events))
+        self.assertTrue(any("relaxed query" in e["message"] for e in events))
+        self.assertTrue(any("deep sources skipped" in e["message"] for e in events))
 
     def test_resume_only_processes_pending_queries(self):
-        # Ilk tarama olustur, 1. sorguyu tamamla, 2. sorguyu pending birak
+        # Create a scan, finish query 1, leave query 2 pending
         scan_id = self.store.create_scan("target", "example.com", "quick", {}, total_queries=2)
         ids = self.store.add_queries(scan_id, [
             QueryItem(query="site:example.com ext:env"),
@@ -329,9 +329,9 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue(all("example" in item.query for item in items))
         self.assertEqual(info["total"], len(items))
 
-        # Ozel dosya ve gecersiz sorgu
+        # Custom file and invalid query
         dork_file = Path(self.tmp.name) / "custom.txt"
-        dork_file.write_text('# Kategori: Ozel\nsite:{domain} "unclosed\nintitle:"index of" {name}\n', encoding="utf-8")
+        dork_file.write_text('# Category: Custom\nsite:{domain} "unclosed\nintitle:"index of" {name}\n', encoding="utf-8")
         items2, info2 = scanner.build_target_queries("example.com", "custom", {"source": "builtin", "dork_files": [str(dork_file)]})
         self.assertGreaterEqual(info2["skipped_invalid"], 1)
         self.assertTrue(any('intitle:"index of" example' in i.query for i in items2))

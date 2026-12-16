@@ -1,43 +1,29 @@
-"""Sonuc dogrulama ve zenginlestirme: HTTP durumu, baslik, sunucu, Wayback anlik goruntusu."""
+"""Result verification and enrichment: HTTP status, title, tech stack, exposure assessment, Wayback."""
 
 from __future__ import annotations
 
+import html as html_lib
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import quote
 
 import requests
 
+from .cve import extract_cves
 from .utils import random_ua
+from .validate import assess_exposure
 
 UA = random_ua()
 _TITLE_RE = re.compile(r"(?is)<title[^>]*>(.*?)</title>")
-_OG_TITLE_RE = re.compile(r'(?is)<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']')
-_OG_TITLE_RE_ALT = re.compile(r'(?is)<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']')
+_OG_TITLE_RE = re.compile(r"(?is)<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']")
+_OG_TITLE_RE_ALT = re.compile(r"(?is)<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+property=[\"']og:title[\"']")
 
-
-def _clean_title(text: str) -> str:
-    import html as html_lib
-
-    text = html_lib.unescape(text or "")
-    return re.sub(r"\s+", " ", text).strip()[:200]
-
-
-def extract_title(body: str, content_type: str = "") -> str:
-    if "html" not in (content_type or "").lower() and "<title" not in (body or "")[:5000].lower():
-        return ""
-    head = (body or "")[:50000]
-    m = _TITLE_RE.search(head)
-    if m:
-        return _clean_title(m.group(1))
-    for pattern in (_OG_TITLE_RE, _OG_TITLE_RE_ALT):
-        m = pattern.search(head)
-        if m:
-            return _clean_title(m.group(1))
-    return ""
-
+SECURITY_HEADERS = (
+    "content-security-policy", "strict-transport-security", "x-content-type-options",
+    "x-frame-options", "referrer-policy", "permissions-policy",
+)
 
 _TECH_HEADER_NAMES = {
     "server", "x-powered-by", "via", "x-generator", "x-vercel-id", "x-vercel-cache", "cf-ray",
@@ -46,7 +32,9 @@ _TECH_HEADER_NAMES = {
     "x-azure-ref", "x-msedge-ref", "x-envoy-upstream-service-time", "x-litespeed-cache", "x-jenkins",
     "x-elastic-product", "x-kibana-version", "x-cache", "x-amz-request-id", "x-amzn-requestid",
     "x-frame-options", "x-aspnet-version", "x-aspnetmvc-version", "x-mod-pagespeed", "x-proxy-cache",
-    "x-cdn", "x-sucuri-id", "x-powered-by", "x-runtime", "x-request-id", "x-correlation-id",
+    "x-cdn", "x-sucuri-id", "x-runtime", "x-request-id", "x-correlation-id",
+    "content-security-policy", "strict-transport-security", "x-content-type-options",
+    "referrer-policy", "permissions-policy", "content-type",
 }
 
 _SERVER_TECH = [
@@ -88,7 +76,7 @@ _BODY_TECH = [
     (r"laravel_session|XSRF-TOKEN|Laravel", "Laravel"),
     (r"swagger-ui|SwaggerUIBundle", "Swagger UI"),
     (r"GraphiQL|graphiql", "GraphiQL"),
-    (r"Jenkins|hudson", "Jenkins"),
+    (r"hudson|Jenkins", "Jenkins"),
     (r"grafana|Grafana", "Grafana"),
     (r"kibana|Kibana", "Kibana"),
     (r"Prometheus Time Series|prometheus", "Prometheus"),
@@ -97,12 +85,30 @@ _BODY_TECH = [
     (r"jquery(\.min)?\.js", "jQuery"),
     (r"bootstrap(\.min)?\.(css|js)", "Bootstrap"),
     (r"phpinfo\(\)|PHP Version", "PHP"),
-    (r"X-Powered-By:\s*Express|express", "Express"),
 ]
 
 
+def _clean_title(text: str) -> str:
+    text = html_lib.unescape(text or "")
+    return re.sub(r"\s+", " ", text).strip()[:200]
+
+
+def extract_title(body: str, content_type: str = "") -> str:
+    if "html" not in (content_type or "").lower() and "<title" not in (body or "")[:5000].lower():
+        return ""
+    head = (body or "")[:50000]
+    match = _TITLE_RE.search(head)
+    if match:
+        return _clean_title(match.group(1))
+    for pattern in (_OG_TITLE_RE, _OG_TITLE_RE_ALT):
+        match = pattern.search(head)
+        if match:
+            return _clean_title(match.group(1))
+    return ""
+
+
 def detect_tech(headers: dict[str, str] | None = None, body: str = "", title: str = "") -> list[str]:
-    """HTTP basliklari, govde ve basliktan teknoloji yigini cikarir (kaba parmak izi)."""
+    """Rough fingerprint of the technology stack from headers, body and title."""
     headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
     found: list[str] = []
 
@@ -130,7 +136,7 @@ def detect_tech(headers: dict[str, str] | None = None, body: str = "", title: st
             add("Django")
         add("X-Powered-By: " + powered[:40])
     via = headers.get("via", "").lower()
-    if "vegur" in via or "heroku" in headers.get("x-request-id", "").lower():
+    if "vegur" in via:
         add("Heroku")
     if "cloudfront" in via or "cloudfront" in headers.get("x-cache", "").lower():
         add("Amazon CloudFront")
@@ -167,8 +173,7 @@ def wayback_availability(url: str, timeout: float = 6.0) -> str:
     try:
         response = requests.get(
             "https://archive.org/wayback/available",
-            params={"url": url},
-            timeout=timeout,
+            params={"url": url}, timeout=timeout,
             headers={"User-Agent": UA, "Accept": "application/json"},
         )
         if response.status_code == 200:
@@ -181,7 +186,7 @@ def wayback_availability(url: str, timeout: float = 6.0) -> str:
 
 
 def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wayback: bool = False) -> dict[str, Any]:
-    """URL'yi fiilen ziyaret eder; durum, baslik, icerik tipi ve sunucu bilgisini dondurur."""
+    """Fetches a URL (read-only GET, first 64 KB) and returns verification + validation metadata."""
     info: dict[str, Any] = {
         "status_code": None,
         "final_url": "",
@@ -195,6 +200,12 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         "wayback_url": "",
         "tech": [],
         "headers": {},
+        "security_headers": {"missing": [], "present": []},
+        "validation": {
+            "verdict": "error", "kind": "error", "confidence": 0,
+            "evidence": ["Request failed"], "notes": "",
+        },
+        "cves": [],
     }
     started = time.monotonic()
     try:
@@ -225,20 +236,30 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
             if total >= 65536:
                 break
         body = b"".join(chunks).decode(response.encoding or "utf-8", errors="ignore")
-        info["page_title"] = extract_title(body, info["content_type"])
         full_headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+        info["page_title"] = extract_title(body, info["content_type"])
         info["headers"] = {k: v for k, v in full_headers.items() if k in _TECH_HEADER_NAMES}
-        info["headers"]["set-cookie"] = "; ".join(
-            part.split("=", 1)[0].strip() for part in (response.headers.get("Set-Cookie") or "").split(",") if "=" in part
-        ) if response.headers.get("Set-Cookie") else ""
+        if response.headers.get("Set-Cookie"):
+            info["headers"]["set-cookie"] = "; ".join(
+                part.split("=", 1)[0].strip() for part in str(response.headers.get("Set-Cookie")).split(",") if "=" in part
+            )
+        present = [h for h in SECURITY_HEADERS if h in full_headers]
+        missing = [h for h in SECURITY_HEADERS if h not in full_headers]
+        info["security_headers"] = {"present": present, "missing": missing}
         info["tech"] = detect_tech(full_headers, body, info["page_title"])
+        info["validation"] = assess_exposure(
+            url, full_headers, body, info["content_type"], info["page_title"], info["status_code"],
+        )
+        info["cves"] = extract_cves(" ".join([url, info["page_title"], body[:20000]]))[:10]
         if not info["content_length"]:
             info["content_length"] = total
         response.close()
     except requests.RequestException as exc:
         info["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        info["validation"]["evidence"] = [f"Request failed: {info['error']}"]
     except Exception as exc:
         info["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        info["validation"]["evidence"] = [f"Request failed: {info['error']}"]
     info["elapsed"] = round(time.monotonic() - started, 3)
     if check_wayback and not info["error"]:
         info["wayback_url"] = wayback_availability(url)
@@ -247,16 +268,13 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
 
 def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, timeout: float = 10.0,
                        insecure: bool = False, check_wayback: bool = False, skip_verified: bool = True) -> int:
-    """Verilen sonuc satirlarini paralel dogrular ve veritabanini gunceller."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
+    """Verifies result rows in parallel and updates the database."""
     targets = [r for r in rows if not (skip_verified and r.get("verified_at"))]
     if not targets:
         return 0
     updated = 0
 
     def work(row: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        url = row.get("archive_url") if row.get("source_kind") == "archive" and row.get("archive_url") else row["url"]
         info = verify_url(row["url"], timeout=timeout, insecure=insecure, check_wayback=check_wayback)
         return int(row["id"]), info
 
@@ -273,7 +291,7 @@ def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, t
 
 
 def resolve_ip(host: str, timeout: float = 3.0) -> str:
-    """Hostname'i IP'ye cozer (recon icin)."""
+    """Resolves a hostname to an IPv4 address using a short timeout."""
     import socket
 
     old = socket.getdefaulttimeout()

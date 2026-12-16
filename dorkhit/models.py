@@ -11,7 +11,7 @@ from .utils import canonicalize_url, clean_url, is_search_engine_url, url_extens
 
 @dataclass
 class SearchResult:
-    """Tek bir arama/arsiv sonucu."""
+    """A single search/archive result."""
 
     url: str
     title: str = ""
@@ -50,7 +50,7 @@ class SearchResult:
         return str(self.metadata.get("source_kind") or ("archive" if self.is_archive else "search"))
 
     def merge_from(self, other: "SearchResult") -> None:
-        """Ayni URL'yi baska bir motor/kaynak da bulduysa bilgilerini birlestir."""
+        """Merges metadata when another engine/source also found the same URL."""
         seen = list(self.metadata.get("seen_in") or [self.engine])
         other_labels = [other.engine] + list(other.metadata.get("seen_in") or [])
         for label in other_labels:
@@ -79,7 +79,7 @@ class SearchResult:
 
 @dataclass
 class EngineResponse:
-    """Bir motorun tek sayfa arama yaniti."""
+    """Single-page response from an engine."""
 
     results: list[SearchResult] = field(default_factory=list)
     engine: str = "unknown"
@@ -113,7 +113,7 @@ class EngineResponse:
 
 @dataclass
 class Dork:
-    """Katalogdaki bir dork tanimi."""
+    """A dork definition from the catalog."""
 
     id: str
     title: str
@@ -137,13 +137,13 @@ class Dork:
 
 @dataclass
 class QueryItem:
-    """Bir taramada calistirilacak sorgu ve meta verileri."""
+    """A query to run in a scan plus its metadata."""
 
     query: str
     source: str = "manual"
     dork_id: str = ""
     title: str = ""
-    category: str = "Genel"
+    category: str = "General"
     severity: str = "medium"
     mode: str = "global"
     tags: list[str] = field(default_factory=list)

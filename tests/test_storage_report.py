@@ -19,7 +19,7 @@ class StorageReportTests(unittest.TestCase):
         self.scan_id = self.store.create_scan("search", "", "", {"engine": "duckduckgo"}, total_queries=2)
         self.qids = self.store.add_queries(self.scan_id, [
             QueryItem(query="site:example.com ext:env", title="ENV", category="Sirlar", severity="critical"),
-            QueryItem(query="site:example.com ext:sql", title="SQL", category="Yedek"),
+            QueryItem(query="site:example.com ext:sql", title="SQL", category="Backups"),
         ])
 
     def tearDown(self):
@@ -107,7 +107,7 @@ class StorageReportTests(unittest.TestCase):
         csv_text = (out_dir / f"scan-{self.scan_id}-results.csv").read_text(encoding="utf-8")
         self.assertIn("https://example.com/.env", csv_text)
         md_text = (out_dir / f"scan-{self.scan_id}-summary.md").read_text(encoding="utf-8")
-        self.assertIn("DorkHit Raporu", md_text)
+        self.assertIn("DorkHit Report", md_text)
         single = write_single_report(self.store, self.scan_id, Path(self.tmp.name) / "single.html", "html")
         self.assertTrue(Path(single).exists())
 

@@ -1,7 +1,7 @@
 """Qwant API motoru (v3/search/web JSON).
 
-Bazi IP'lerde 403 / error_code=50 (anti-bot) donebilir; bu durumda motor
-engellenmis sayilir ve zincirdeki siradaki motora gecilir.
+Some IPs receive 403 / error_code=50 (anti-bot); the engine is then treated as
+blocked and the chain moves on to the next engine.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ class QwantEngine(BaseEngine):
                 timeout=self.http.timeout, retries=1, min_interval=max(1.5, self.http.delay), rate_key="qwant",
             )
         except NetworkError as exc:
-            return self.make_response(query, page, error=f"Qwant ag hatasi: {exc}", started=started, route="api")
+            return self.make_response(query, page, error=f"Qwant network error: {exc}", started=started, route="api")
         if response.status_code in (403, 429):
             error_code = ""
             try:
@@ -83,7 +83,7 @@ class QwantEngine(BaseEngine):
         try:
             data = response.json()
         except ValueError:
-            return self.make_response(query, page, error="Qwant JSON cozulemedi", started=started, route="api")
+            return self.make_response(query, page, error="Qwant returned invalid JSON", started=started, route="api")
         if isinstance(data, dict) and str(data.get("status", "")).lower() == "error":
             return self.make_response(query, page, blocked=True, block_reason="anti_bot", started=started, route="api")
         parsed = parse_qwant_json(data)

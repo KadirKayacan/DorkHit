@@ -1,4 +1,4 @@
-"""Raporlama: konsol tablolari ve JSON/JSONL/CSV/TXT/Markdown/HTML ciktilari."""
+"""Report data aggregation and exports: JSON, JSONL, CSV, TXT, Markdown, self-contained HTML."""
 
 from __future__ import annotations
 
@@ -11,11 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
-
+from . import __developer_handle__, __tagline__, __version__
 from .query import search_url
 from .utils import human_duration, truncate
 
@@ -24,11 +20,15 @@ STATUS_STYLES = {
     "running": "yellow", "done": "green", "completed": "green", "interrupted": "magenta",
     "error": "red", "blocked": "red", "pending": "dim",
 }
+CVE_STATUS_LABEL = {
+    "verified": "NVD: verified",
+    "verified_known_exploited": "NVD: verified, known exploited (KEV)",
+    "not_found": "NVD: NOT FOUND",
+    "unverified": "NVD: unverified",
+    "invalid": "invalid CVE ID",
+}
 
 
-# ---------------------------------------------------------------------------
-# Rapor verisi
-# ---------------------------------------------------------------------------
 def _iso(ts: float | None) -> str:
     if not ts:
         return ""
@@ -45,10 +45,18 @@ def engine_labels(result: dict[str, Any]) -> list[str]:
     return labels
 
 
+def validation_of(result: dict[str, Any]) -> dict[str, Any]:
+    meta = result.get("metadata") or {}
+    verification = meta.get("verification") if isinstance(meta, dict) else None
+    if isinstance(verification, dict) and isinstance(verification.get("validation"), dict):
+        return verification["validation"]
+    return {}
+
+
 def build_report_data(store, scan_id: int) -> dict[str, Any]:
     scan = store.get_scan(scan_id)
     if scan is None:
-        raise ValueError(f"Tarama bulunamadi: #{scan_id}")
+        raise ValueError(f"Scan not found: #{scan_id}")
     queries = store.get_queries(scan_id)
     results = store.get_results(scan_id)
     events = store.get_events(scan_id, limit=2000)
@@ -58,6 +66,7 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
     filetype_counter: Counter[str] = Counter()
     domain_counter: Counter[str] = Counter()
     status_counter: Counter[str] = Counter()
+    verdict_counter: Counter[str] = Counter()
     for item in results:
         for label in engine_labels(item):
             engine_counter[label] += 1
@@ -74,17 +83,21 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
                 status_counter["unreachable"] += 1
             else:
                 status_counter["dead"] += 1
+            validation = validation_of(item)
+            verdict_counter[str(validation.get("verdict") or "unknown")] += 1
         else:
             status_counter["unverified"] += 1
+            verdict_counter["unverified"] += 1
 
     event_counter = Counter((e.get("kind") or "info") for e in events)
     query_counter = Counter((q.get("status") or "pending") for q in queries)
     categories: Counter[str] = Counter()
     for q in queries:
-        categories[q.get("category") or "Genel"] += int(q.get("result_count") or 0)
+        categories[q.get("category") or "General"] += int(q.get("result_count") or 0)
     done_statuses = {"done", "blocked", "error", "skipped"}
+    saved_stats = scan.get("stats") or {}
 
-    stats = {
+    stats: dict[str, Any] = {
         "unique_results": len(results),
         "queries_total": len(queries),
         "queries_done": int(sum(v for k, v in query_counter.items() if k in done_statuses)),
@@ -94,111 +107,20 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
         "filetypes": dict(filetype_counter.most_common(15)),
         "top_domains": dict(domain_counter.most_common(15)),
         "verification": dict(status_counter),
+        "validation": dict(verdict_counter),
         "events": dict(event_counter),
         "blocked_events": int(event_counter.get("blocked", 0)),
         "categories": dict(categories.most_common()),
+        "cves": saved_stats.get("cves") or [],
+        "cve_summary": saved_stats.get("cve_summary") or {},
     }
-    if scan.get("stats"):
-        stats.update({k: v for k, v in scan["stats"].items() if k in ("elapsed", "started_at")})
+    if saved_stats.get("elapsed") is not None:
+        stats["elapsed"] = saved_stats.get("elapsed")
     return {"scan": scan, "queries": queries, "results": results, "events": events, "stats": stats}
 
 
 # ---------------------------------------------------------------------------
-# Konsol ciktilari
-# ---------------------------------------------------------------------------
-def render_scan_summary(console: Console, data: dict[str, Any]) -> None:
-    scan = data["scan"]
-    stats = data["stats"]
-    status = scan.get("status", "")
-    style = STATUS_STYLES.get(status, "white")
-    title = f"Tarama #{scan.get('id')} • {scan.get('kind', '')}"
-    if scan.get("target"):
-        title += f" • {scan['target']}"
-    lines = [
-        f"[bold]Durum:[/bold] [{style}]{status}[/{style}]    "
-        f"[bold]Profil:[/bold] {scan.get('profile') or '-'}    "
-        f"[bold]Baslangic:[/bold] {_iso(scan.get('created_at'))}",
-        f"[bold]Benzersiz sonuc:[/bold] {stats.get('unique_results', 0)}    "
-        f"[bold]Sorgu:[/bold] {stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}    "
-        f"[bold]Engel olayi:[/bold] {stats.get('blocked_events', 0)}",
-    ]
-    if stats.get("engines"):
-        engines = ", ".join(f"{k}: {v}" for k, v in stats["engines"].items())
-        lines.append(f"[bold]Motor/kaynak dagilimi:[/bold] {engines}")
-    if stats.get("verification"):
-        ver = ", ".join(f"{k}={v}" for k, v in stats["verification"].items())
-        lines.append(f"[bold]Dogrulama:[/bold] {ver}")
-    console.print(Panel("\n".join(lines), title=title, border_style="cyan", expand=False))
-
-
-def render_results_table(console: Console, results: list[dict[str, Any]], *, limit: int = 40, show_snippet: bool = False) -> None:
-    if not results:
-        console.print("[yellow]Sonuc yok.[/yellow]")
-        return
-    table = Table(show_lines=False, header_style="bold cyan", expand=True)
-    table.add_column("#", justify="right", style="dim", width=4)
-    table.add_column("Sonuc", ratio=4, overflow="fold")
-    table.add_column("Motor / Kaynak", ratio=2, overflow="fold")
-    table.add_column("Tur", width=8)
-    table.add_column("Durum", width=8, justify="center")
-    for idx, item in enumerate(results[:limit], start=1):
-        title = item.get("title") or item.get("page_title") or "(baslik yok)"
-        url = item.get("url") or ""
-        text = Text()
-        text.append(str(title)[:140], style="bold")
-        text.append("\n" + str(url)[:160], style="blue")
-        if show_snippet and item.get("snippet"):
-            text.append("\n" + str(item["snippet"])[:220], style="dim")
-        labels = ", ".join(engine_labels(item))
-        kind = item.get("source_kind") or "search"
-        engine_cell = f"{labels}\n[dim]{kind}[/dim]"
-        code = item.get("status_code")
-        if item.get("verified_at"):
-            status_cell = f"[green]{code}[/green]" if code and 200 <= int(code) < 400 else f"[red]{code or 'hata'}[/red]"
-        else:
-            status_cell = "[dim]-[/dim]"
-        table.add_row(str(idx), text, engine_cell, item.get("filetype") or "-", status_cell)
-    console.print(table)
-    if len(results) > limit:
-        console.print(f"[dim]... ve {len(results) - limit} sonuc daha (tamami rapor dosyasinda / --limit ile artirin).[/dim]")
-
-
-def render_events(console: Console, events: list[dict[str, Any]], limit: int = 25) -> None:
-    interesting = [e for e in events if e.get("kind") in ("blocked", "error", "fallback")]
-    if not interesting:
-        return
-    console.print("[bold]Motor olaylari (engel/hata/gecis):[/bold]")
-    for event in interesting[-limit:]:
-        color = {"blocked": "red", "error": "red", "fallback": "yellow"}.get(event.get("kind", ""), "dim")
-        console.print(f"  [{color}]{event.get('kind')}[/{color}] [bold]{event.get('engine')}[/bold]: {truncate(str(event.get('message') or ''), 140)}")
-
-
-def render_scans_table(console: Console, scans: list[dict[str, Any]]) -> None:
-    table = Table(title="Tarama Gecmisi", header_style="bold cyan")
-    table.add_column("ID", justify="right")
-    table.add_column("Tarih", width=19)
-    table.add_column("Tur")
-    table.add_column("Hedef / Sorgu", ratio=3, overflow="fold")
-    table.add_column("Profil")
-    table.add_column("Durum")
-    table.add_column("Sonuc", justify="right")
-    for scan in scans:
-        style = STATUS_STYLES.get(scan.get("status", ""), "white")
-        target = scan.get("target") or (scan.get("options") or {}).get("label") or scan.get("kind", "")
-        table.add_row(
-            str(scan.get("id")),
-            _iso(scan.get("created_at"))[:19],
-            str(scan.get("kind", "")),
-            truncate(str(target), 70),
-            str(scan.get("profile") or "-"),
-            f"[{style}]{scan.get('status')}[/{style}]",
-            str(scan.get("unique_results", scan.get("result_count", 0))),
-        )
-    console.print(table)
-
-
-# ---------------------------------------------------------------------------
-# Disa aktarma
+# Export helpers
 # ---------------------------------------------------------------------------
 def _write(path: Path, text: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,13 +130,16 @@ def _write(path: Path, text: str) -> str:
 
 def export_json(data: dict[str, Any], path: Path) -> str:
     payload = {
+        "tool": f"DorkHit {__version__}",
+        "developer": __developer_handle__,
+        "generated_at": _iso(time.time()),
         "scan": data["scan"],
         "stats": data["stats"],
         "queries": data["queries"],
         "results": data["results"],
         "events": data["events"],
-        "generated_at": _iso(time.time()),
-        "tool": "DorkHit",
+        "cves": data["stats"].get("cves", []),
+        "cve_summary": data["stats"].get("cve_summary", {}),
     }
     return _write(path, json.dumps(payload, ensure_ascii=False, indent=2, default=str))
 
@@ -226,15 +151,25 @@ def export_jsonl(results: list[dict[str, Any]], path: Path) -> str:
 
 def export_csv(results: list[dict[str, Any]], path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    columns = ["url", "title", "snippet", "engine", "source_kind", "domain", "filetype", "archive_url",
-               "status_code", "content_type", "server", "page_title", "verified_at", "seen_in", "query"]
+    columns = [
+        "url", "title", "snippet", "engine", "source_kind", "domain", "filetype", "archive_url",
+        "status_code", "content_type", "server", "page_title", "verified_at", "verdict",
+        "validation_kind", "confidence", "evidence", "cves", "seen_in", "query",
+    ]
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         for item in results:
+            validation = validation_of(item)
+            verification = ((item.get("metadata") or {}).get("verification") or {})
             row = {key: item.get(key, "") for key in columns}
             row["seen_in"] = ",".join(engine_labels(item))
             row["query"] = (item.get("metadata") or {}).get("query", "")
+            row["verdict"] = validation.get("verdict", "")
+            row["validation_kind"] = validation.get("kind", "")
+            row["confidence"] = validation.get("confidence", "") if validation else ""
+            row["evidence"] = "; ".join(validation.get("evidence") or []) if validation else ""
+            row["cves"] = ",".join(verification.get("cves") or []) if isinstance(verification, dict) else ""
             writer.writerow(row)
     return str(path)
 
@@ -244,14 +179,18 @@ def export_txt(results: list[dict[str, Any]], path: Path) -> str:
     for item in results:
         lines.append(item.get("url") or "")
         if item.get("title"):
-            lines.append(f"  baslik: {item['title']}")
+            lines.append(f"  title: {item['title']}")
         if item.get("snippet"):
-            lines.append(f"  ozet: {truncate(str(item['snippet']), 240)}")
-        lines.append(f"  motor: {', '.join(engine_labels(item))} | tur: {item.get('source_kind', 'search')} | dosya: {item.get('filetype') or '-'}")
+            lines.append(f"  snippet: {truncate(str(item['snippet']), 240)}")
+        lines.append(f"  sources: {', '.join(engine_labels(item))} | kind: {item.get('source_kind', 'search')} | filetype: {item.get('filetype') or '-'}")
         if item.get("archive_url"):
-            lines.append(f"  arsiv: {item['archive_url']}")
+            lines.append(f"  archive: {item['archive_url']}")
         if item.get("status_code"):
-            lines.append(f"  durum: {item['status_code']} {item.get('page_title') or ''}")
+            lines.append(f"  http: {item['status_code']} {item.get('page_title') or ''}")
+        validation = validation_of(item)
+        if validation:
+            lines.append(f"  verdict: {validation.get('verdict')} ({validation.get('kind')}, {validation.get('confidence')}%) "
+                         f"evidence: {'; '.join(validation.get('evidence') or [])}")
         lines.append("")
     return _write(path, "\n".join(lines))
 
@@ -260,56 +199,72 @@ def export_markdown(data: dict[str, Any], path: Path) -> str:
     scan = data["scan"]
     stats = data["stats"]
     lines = [
-        f"# DorkHit Raporu — Tarama #{scan.get('id')}",
+        f"# DorkHit Report — Scan #{scan.get('id')}",
         "",
-        f"- **Durum:** {scan.get('status')}",
-        f"- **Tur:** {scan.get('kind')}",
-        f"- **Hedef:** {scan.get('target') or '-'}",
-        f"- **Profil:** {scan.get('profile') or '-'}",
-        f"- **Tarih:** {_iso(scan.get('created_at'))}",
-        f"- **Benzersiz sonuc:** {stats.get('unique_results', 0)}",
-        f"- **Tamamlanan sorgu:** {stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}",
-        f"- **Engel olayi:** {stats.get('blocked_events', 0)}",
+        f"Generated by DorkHit {__version__} · developer {__developer_handle__}",
         "",
-        "## Motor / Kaynak Dagilimi",
+        f"- **Status:** {scan.get('status')}",
+        f"- **Type:** {scan.get('kind')}",
+        f"- **Target:** {scan.get('target') or '-'}",
+        f"- **Profile:** {scan.get('profile') or '-'}",
+        f"- **Date:** {_iso(scan.get('created_at'))}",
+        f"- **Unique results:** {stats.get('unique_results', 0)}",
+        f"- **Completed queries:** {stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}",
+        f"- **Blocked events:** {stats.get('blocked_events', 0)}",
+        "",
+        "## Sources",
         "",
     ]
     for engine, count in (stats.get("engines") or {}).items():
         lines.append(f"- {engine}: {count}")
-    if stats.get("verification"):
-        lines.append("")
-        lines.append("## Dogrulama")
-        lines.append("")
-        for key, count in stats["verification"].items():
+    if stats.get("validation"):
+        lines += ["", "## Validation", ""]
+        for key, count in stats["validation"].items():
             lines.append(f"- {key}: {count}")
-    lines += ["", "## Sonuclar", "", "| # | Baslik | URL | Motor | Dosya | Durum |", "|---|---|---|---|---|---|"]
+    cves = stats.get("cves") or []
+    if cves:
+        lines += ["", "## CVE Verification", "",
+                  "> " + str((stats.get("cve_summary") or {}).get("note") or ""), "",
+                  "| CVE | Verification | CVSS | KEV | EPSS | Context | Mentions |", "|---|---|---|---|---|---|---|"]
+        for entry in cves:
+            verification = entry.get("verification") or {}
+            context = "reference" if entry.get("contexts") == ["reference"] else "mention"
+            lines.append(
+                f"| [{entry.get('id')}]({verification.get('nvd_url') or ''}) | "
+                f"{CVE_STATUS_LABEL.get(str(verification.get('verification')), verification.get('verification'))} | "
+                f"{verification.get('cvss_score') or '-'} {verification.get('severity') or ''} | "
+                f"{'yes' if verification.get('kev') is True else ('no' if verification.get('kev') is False else 'unknown')} | "
+                f"{verification.get('epss') if verification.get('epss') is not None else '-'} | {context} | {entry.get('mention_count', 0)} |"
+            )
+    lines += ["", "## Results", "", "| # | Title | URL | Sources | Verdict | HTTP |", "|---|---|---|---|---|---|"]
     for idx, item in enumerate(data["results"], start=1):
         url = str(item.get("url") or "").replace("|", "%7C")
         title = str(item.get("title") or item.get("page_title") or "-").replace("|", "\\|")[:100]
-        engines = ", ".join(engine_labels(item))
+        validation = validation_of(item)
+        verdict = f"{validation.get('verdict')} ({validation.get('kind')}, {validation.get('confidence')}%)" if validation else "unverified"
         status = str(item.get("status_code") or "-") if item.get("verified_at") else "-"
-        lines.append(f"| {idx} | {title} | [{truncate(url, 90)}]({url}) | {engines} | {item.get('filetype') or '-'} | {status} |")
-    lines += ["", "## Sorgular", ""]
+        lines.append(f"| {idx} | {title} | [{truncate(url, 90)}]({url}) | {', '.join(engine_labels(item))} | {verdict} | {status} |")
+    lines += ["", "## Queries", ""]
     for q in data["queries"]:
-        lines.append(f"- `[{q.get('status')}]` {q.get('query')} — {q.get('result_count', 0)} sonuc"
+        lines.append(f"- `[{q.get('status')}]` {q.get('query')} — {q.get('result_count', 0)} results"
                      + (f" ({q.get('error')})" if q.get("error") else ""))
     lines.append("")
     return _write(path, "\n".join(lines))
 
 
 HTML_CSS = """
-:root{--bg:#0b1020;--panel:#111936;--panel2:#0f1730;--line:#22305c;--text:#e6edf7;--muted:#8ea0c7;--accent:#39d0ff;--accent2:#7c5cff;--green:#3ddc97;--red:#ff6b81;--yellow:#ffd166;--orange:#ff9f43}
-*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#080d1c,#0b1020 40%);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.45}
+:root{--bg:#0a0f1f;--panel:#111a33;--panel2:#0e1630;--line:#223057;--text:#e6edf7;--muted:#8ea0c7;--accent:#39d0ff;--accent2:#7c5cff;--green:#3ddc97;--red:#ff6b81;--yellow:#ffd166;--orange:#ff9f43}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#070c1a,#0a0f1f 40%);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.45}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .wrap{max-width:1400px;margin:0 auto;padding:24px}
-header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-end;margin-bottom:20px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-end;margin-bottom:18px}
 .brand{font-size:30px;font-weight:800;letter-spacing:-.5px;background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
 .brand small{font-size:13px;color:var(--muted);font-weight:500;-webkit-text-fill-color:var(--muted);margin-left:10px}
 .meta{color:var(--muted);font-size:13px;text-align:right}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:16px 0 20px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
-.card .k{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
-.card .v{font-size:26px;font-weight:700;margin-top:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:14px 0 18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 15px}
+.card .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.6px}
+.card .v{font-size:24px;font-weight:700;margin-top:4px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
 .panel h2{margin:0 0 10px;font-size:16px}
 .bars{display:flex;flex-wrap:wrap;gap:8px}
@@ -318,47 +273,46 @@ header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-
 .controls{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
 input,select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:13px;outline:none}
 input:focus,select:focus{border-color:var(--accent)}
-input[type=search]{flex:1;min-width:220px}
+input[type=search]{flex:1;min-width:200px}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;vertical-align:top;padding:10px 8px;border-bottom:1px solid var(--line)}
-th{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;position:sticky;top:0;background:var(--panel)}
+th{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;background:var(--panel)}
 tr:hover td{background:#131d3f}
-.t-title{font-weight:600;color:var(--text)}
-.t-url{color:var(--accent);word-break:break-all;font-size:12.5px}
+.t-title{font-weight:600;color:var(--text)}.t-url{color:var(--accent);word-break:break-all;font-size:12.5px}
 .t-snip{color:var(--muted);font-size:12.5px;margin-top:3px}
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);margin:1px 3px 1px 0;white-space:nowrap}
-.badge.engine{color:#cfe4ff;border-color:#2b4a86}
-.badge.archive{color:#ffd9a8;border-color:#7a5522}
-.badge.code{color:#d9c8ff;border-color:#5b3e9e}
-.badge.ok{color:var(--green);border-color:#1f6b4a}
-.badge.err{color:var(--red);border-color:#7a2f3c}
+.badge.engine{color:#cfe4ff;border-color:#2b4a86}.badge.archive{color:#ffd9a8;border-color:#7a5522}.badge.code{color:#d9c8ff;border-color:#5b3e9e}
+.badge.ok{color:var(--green);border-color:#1f6b4a}.badge.err{color:var(--red);border-color:#7a2f3c}
+.badge.confirmed{color:#062;background:#3ddc97;border-color:#3ddc97;font-weight:700}.badge.probable{color:var(--green);border-color:#1f6b4a}
+.badge.info{color:var(--accent);border-color:#2b4a86}.badge.notconfirmed{color:var(--red);border-color:#7a2f3c}.badge.unverified{color:var(--muted)}
+.cve-verified{color:var(--green)}.cve-kev{color:var(--red);font-weight:700}.cve-notfound{color:var(--yellow)}.note{color:var(--muted);font-size:12px;margin-top:8px}
 .muted{color:var(--muted)}.small{font-size:12px}.right{text-align:right}
 details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
-pre{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:380px}
-footer{color:var(--muted);text-align:center;margin:26px 0 6px;font-size:12px}
+footer{color:var(--muted);text-align:center;margin:24px 0 6px;font-size:12px}
 @media(max-width:760px){.hide-sm{display:none}.wrap{padding:14px}}
 """
 
 HTML_JS = """
 (function(){
-  const q=document.getElementById('q'), eng=document.getElementById('eng'), kind=document.getElementById('kind'), stat=document.getElementById('stat');
+  const els=['q','eng','kind','stat','verdict'].map(id=>document.getElementById(id));
   const rows=Array.from(document.querySelectorAll('#results tbody tr'));
   const counter=document.getElementById('count');
   function apply(){
-    const text=(q.value||'').toLowerCase(), e=eng.value, k=kind.value, s=stat.value;
+    const text=(els[0].value||'').toLowerCase();
     let shown=0;
     rows.forEach(r=>{
-      const okText=!text || (r.dataset.search||'').includes(text);
-      const okE=!e || (r.dataset.engine||'').split('|').includes(e);
-      const okK=!k || r.dataset.kind===k;
-      const okS=!s || r.dataset.status===s;
-      const ok=okText&&okE&&okK&&okS;
+      const okText=!text||(r.dataset.search||'').includes(text);
+      const okE=!els[1].value||(r.dataset.engine||'').split('|').includes(els[1].value);
+      const okK=!els[2].value||r.dataset.kind===els[2].value;
+      const okS=!els[3].value||r.dataset.status===els[3].value;
+      const okV=!els[4].value||r.dataset.verdict===els[4].value;
+      const ok=okText&&okE&&okK&&okS&&okV;
       r.style.display=ok?'':'none';
       if(ok) shown++;
     });
-    if(counter) counter.textContent=shown+' / '+rows.length+' sonuc gosteriliyor';
+    if(counter) counter.textContent=shown+' / '+rows.length+' results shown';
   }
-  [q,eng,kind,stat].forEach(el=>{ if(el){ el.addEventListener('input',apply); el.addEventListener('change',apply);} });
+  els.forEach(el=>{if(el){el.addEventListener('input',apply);el.addEventListener('change',apply);}});
   apply();
 })();
 """
@@ -377,33 +331,31 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     status = str(scan.get("status") or "")
     unique_engines = sorted(stats.get("engines", {}).keys())
     unique_kinds = sorted({str(r.get("source_kind") or "search") for r in results})
-    live_count = (stats.get("verification") or {}).get("live", 0)
-    archive_count = sum(1 for r in results if r.get("source_kind") in ("archive", "index", "code") or r.get("archive_url"))
+    validation = stats.get("validation") or {}
+    cves = stats.get("cves") or []
+    cve_summary = stats.get("cve_summary") or {}
     refresh = f'<meta http-equiv="refresh" content="{int(live_refresh)}">' if live_refresh else ""
 
     cards = [
-        ("Benzersiz Sonuc", stats.get("unique_results", 0)),
-        ("Tamamlanan Sorgu", f"{stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}"),
-        ("Canli Dogrulanan", live_count),
-        ("Arsiv / Indeks / Kod", archive_count),
-        ("Engellenen Motor Olayi", stats.get("blocked_events", 0)),
-        ("Durum", status),
+        ("Unique results", stats.get("unique_results", 0)),
+        ("Queries", f"{stats.get('queries_done', 0)}/{stats.get('queries_total', 0)}"),
+        ("Confirmed findings", validation.get("confirmed", 0)),
+        ("Probable findings", validation.get("probable", 0)),
+        ("Archive / index / code", sum(1 for r in results if r.get("source_kind") in ("archive", "index", "code") or r.get("archive_url"))),
+        ("Blocked events", stats.get("blocked_events", 0)),
     ]
     cards_html = "".join(
         f'<div class="card"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div></div>' for k, v in cards
     )
-
-    engine_bars = "".join(
-        f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("engines") or {}).items()
-    )
-    kind_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("source_kinds") or {}).items())
+    engine_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("engines") or {}).items())
+    validation_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in validation.items())
     top_domains = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("top_domains") or {}).items())
 
     rows_html: list[str] = []
     for idx, item in enumerate(results, start=1):
         labels = engine_labels(item)
         kind = item.get("source_kind") or "search"
-        title = item.get("title") or item.get("page_title") or "(baslik yok)"
+        title = item.get("title") or item.get("page_title") or "(untitled)"
         url = item.get("url") or ""
         snippet = item.get("snippet") or ""
         badges = "".join(f'<span class="badge engine">{_esc(lbl)}</span>' for lbl in labels)
@@ -411,44 +363,85 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
         badges += f'<span class="badge {kind_cls}">{_esc(kind)}</span>'
         if item.get("filetype"):
             badges += f'<span class="badge">{_esc(item["filetype"])}</span>'
+        validation = validation_of(item)
+        verdict = str(validation.get("verdict") or ("unverified" if not item.get("verified_at") else "unknown"))
+        if validation:
+            kind_label = str(validation.get("kind") or "")
+            conf = validation.get("confidence")
+            css = verdict.replace("_", "")
+            badges += (f'<span class="badge {_esc(css)}">{_esc(verdict.replace("_", " ").upper())}: {_esc(kind_label)}'
+                       + (f' ({_esc(conf)}%)' if conf is not None else '') + '</span>')
+        else:
+            badges += '<span class="badge unverified">UNVERIFIED</span>'
         if item.get("verified_at"):
             code = item.get("status_code")
             if code and 200 <= int(code) < 400:
                 status_cell = f'<span class="badge ok">{_esc(code)}</span>'
                 status_key = "live"
             else:
-                status_cell = f'<span class="badge err">{_esc(code or "hata")}</span>'
+                status_cell = f'<span class="badge err">{_esc(code or "failed")}</span>'
                 status_key = "dead"
         else:
             status_cell = '<span class="muted">-</span>'
             status_key = "unverified"
-        links = f'<a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">Hedef</a>'
+        info = item.get("metadata") or {}
+        query_text = info.get("query", "") if isinstance(info, dict) else ""
+        links = f'<a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">Open</a>'
         if item.get("archive_url"):
-            links += f' · <a href="{_esc(item["archive_url"])}" target="_blank" rel="noopener noreferrer">Arsiv</a>'
+            links += f' · <a href="{_esc(item["archive_url"])}" target="_blank" rel="noopener noreferrer">Archive</a>'
         else:
             links += f' · <a href="https://web.archive.org/web/*/{_esc(url)}" target="_blank" rel="noopener noreferrer">Wayback</a>'
-        links += f' · <a href="{_esc(search_url((item.get("metadata") or {}).get("query", ""), "google"))}" target="_blank" rel="noopener noreferrer">Sorgu</a>'
-        page_title = item.get("page_title") or ""
+        if query_text:
+            links += f' · <a href="{_esc(search_url(str(query_text), "google"))}" target="_blank" rel="noopener noreferrer">Query</a>'
+        evidence = ""
+        if validation.get("evidence"):
+            evidence = f'<div class="muted small">evidence: {_esc("; ".join(validation["evidence"][:3]))}</div>'
         extra_meta = ""
-        if page_title and page_title != title:
-            extra_meta += f'<div class="muted small">Sayfa basligi: {_esc(page_title)}</div>'
-        dom = item.get("domain") or ""
-        search_blob = " ".join([title, url, snippet, " ".join(labels), kind, dom, page_title, str(item.get("filetype") or "")]).lower()
+        if item.get("page_title") and item["page_title"] != title:
+            extra_meta += f'<div class="muted small">page title: {_esc(item["page_title"])}</div>'
+        search_blob = " ".join([title, url, snippet, " ".join(labels), kind, str(item.get("domain") or ""),
+                                str(item.get("page_title") or ""), str(item.get("filetype") or ""), verdict]).lower()
         rows_html.append(
-            f'<tr data-engine="{_esc("|".join(labels))}" data-kind="{_esc(kind)}" data-status="{status_key}" data-search="{_esc(search_blob)}">'
+            f'<tr data-engine="{_esc("|".join(labels))}" data-kind="{_esc(kind)}" data-status="{status_key}" '
+            f'data-verdict="{_esc(verdict)}" data-search="{_esc(search_blob)}">'
             f'<td class="muted right">{idx}</td>'
             f'<td><div class="t-title">{_esc(title)}</div>'
             f'<div class="t-url"><a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{_esc(url)}</a></div>'
             + (f'<div class="t-snip">{_esc(truncate(snippet, 300))}</div>' if snippet else "")
-            + extra_meta +
+            + extra_meta + evidence +
             f'<div class="small" style="margin-top:5px">{links}</div></td>'
             f'<td>{badges}</td>'
-            f'<td class="hide-sm">{_esc(dom)}</td>'
-            f'<td>{status_cell}</td>'
-            f'</tr>'
+            f'<td class="hide-sm">{_esc(item.get("domain") or "")}</td>'
+            f'<td>{status_cell}</td></tr>'
         )
     if not rows_html:
-        rows_html.append('<tr><td colspan="5" class="muted">Henuz sonuc yok.</td></tr>')
+        rows_html.append('<tr><td colspan="5" class="muted">No results yet.</td></tr>')
+
+    cve_html = ""
+    if cves:
+        cve_rows = []
+        for entry in cves:
+            verification = entry.get("verification") or {}
+            vstatus = str(verification.get("verification") or "unverified")
+            label = CVE_STATUS_LABEL.get(vstatus, vstatus)
+            css = "cve-verified" if vstatus in ("verified", "verified_known_exploited") else ("cve-notfound" if vstatus == "not_found" else "cve-kev")
+            kev = "yes" if verification.get("kev") is True else ("no" if verification.get("kev") is False else "unknown")
+            cvss = f"{verification.get('cvss_score') or '-'} {verification.get('severity') or ''}".strip()
+            epss = f"{float(verification['epss']) * 100:.2f}%" if verification.get("epss") is not None else "-"
+            contexts = entry.get("contexts") or []
+            context_text = "reference (advisory page)" if contexts == ["reference"] else "mention on non-advisory page"
+            cve_rows.append(
+                f'<tr><td><b>{_esc(entry.get("id"))}</b><br><span class="{css}">{_esc(label)}</span></td>'
+                f'<td>{_esc(cvss)}</td><td>{"yes" if kev == "yes" else _esc(kev)}</td><td>{_esc(epss)}</td>'
+                f'<td>{_esc(context_text)}</td><td>{_esc(entry.get("mention_count", 0))}</td>'
+                f'<td>{_esc(truncate(str(verification.get("description") or ""), 220))}</td></tr>'
+            )
+        cve_html = (
+            '<div class="panel"><h2>CVE Verification</h2>'
+            '<table><thead><tr><th>CVE</th><th>CVSS</th><th>KEV</th><th>EPSS</th><th>Context</th><th>Mentions</th><th>Description</th></tr></thead>'
+            f'<tbody>{"".join(cve_rows)}</tbody></table>'
+            f'<div class="note">{_esc(cve_summary.get("note") or "")}</div></div>'
+        )
 
     event_rows = "".join(
         f"<tr><td class='muted small'>{_esc(_iso(e.get('ts'))[:19])}</td><td>{_esc(e.get('engine'))}</td>"
@@ -463,34 +456,36 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     )
     engine_options = "".join(f'<option value="{_esc(e)}">{_esc(e)}</option>' for e in unique_engines)
     kind_options = "".join(
-        f'<option value="{_esc(k)}">{_esc({"search": "Arama motoru", "archive": "Arsiv", "index": "Tarama indeksi", "code": "Kod"}.get(k, k))}</option>'
+        f'<option value="{_esc(k)}">{_esc({"search": "Search engine", "archive": "Archive", "index": "Scan index", "code": "Code"}.get(k, k))}</option>'
         for k in unique_kinds
     )
     target_text = scan.get("target") or "-"
     html_doc = f"""<!doctype html>
-<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{refresh}<title>DorkHit Raporu — Tarama #{_esc(scan.get('id'))}</title><style>{HTML_CSS}</style></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+{refresh}<title>DorkHit Report — Scan #{_esc(scan.get('id'))}</title><style>{HTML_CSS}</style></head>
 <body><div class="wrap">
-<header><div><div class="brand">DorkHit <small>OSINT / Dorking Raporu</small></div>
-<div class="muted small">Google sinirlarinin otesine gecen cok katmanli motor</div></div>
-<div class="meta">Tarama <b>#{_esc(scan.get('id'))}</b> · {_esc(scan.get('kind'))} · Profil: {_esc(scan.get('profile') or '-')}<br>
-Hedef: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))}</div></header>
+<header><div><div class="brand">DorkHit <small>Dorking &amp; OSINT Report</small></div>
+<div class="muted small">{_esc(__tagline__)} · by {_esc(__developer_handle__)}</div></div>
+<div class="meta">Scan <b>#{_esc(scan.get('id'))}</b> · {_esc(scan.get('kind'))} · Profile: {_esc(scan.get('profile') or '-')}<br>
+Target: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))} · status: <b>{_esc(status)}</b></div></header>
 <div class="cards">{cards_html}</div>
-<div class="panel"><h2>Motor ve Kaynak Dagilimi</h2><div class="bars">{engine_bars}{kind_bars}</div>
+<div class="panel"><h2>Sources and Validation</h2><div class="bars">{engine_bars}{validation_bars}</div>
 <div style="height:10px"></div><div class="bars">{top_domains}</div></div>
-<div class="panel"><h2>Sonuclar</h2>
-<div class="controls"><input id="q" type="search" placeholder="Baslik, URL, ozet, domain ara...">
-<select id="eng"><option value="">Tum motorlar</option>{engine_options}</select>
-<select id="kind"><option value="">Tum kaynak turleri</option>{kind_options}</select>
-<select id="stat"><option value="">Dogrulama (tumu)</option><option value="live">Canli (2xx/3xx)</option><option value="dead">Erisilemedi / hata</option><option value="unverified">Dogrulanmamis</option></select>
+{cve_html}
+<div class="panel"><h2>Results</h2>
+<div class="controls"><input id="q" type="search" placeholder="Search title, URL, snippet, domain...">
+<select id="eng"><option value="">All sources</option>{engine_options}</select>
+<select id="kind"><option value="">All source kinds</option>{kind_options}</select>
+<select id="stat"><option value="">HTTP status (all)</option><option value="live">Live (2xx/3xx)</option><option value="dead">Dead / failed</option><option value="unverified">Unverified</option></select>
+<select id="verdict"><option value="">Validation (all)</option><option value="confirmed">Confirmed</option><option value="probable">Probable</option><option value="informational">Informational</option><option value="not_confirmed">Not confirmed</option><option value="unverified">Unverified</option></select>
 <span id="count" class="muted small" style="align-self:center"></span></div>
-<table id="results"><thead><tr><th>#</th><th>Sonuc</th><th>Motor / Tur</th><th class="hide-sm">Domain</th><th>Durum</th></tr></thead>
+<table id="results"><thead><tr><th>#</th><th>Result</th><th>Sources &amp; Validation</th><th class="hide-sm">Domain</th><th>HTTP</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody></table></div>
-<div class="panel"><details><summary>Motor olaylari ({len(events)})</summary>
-<table><thead><tr><th>Zaman</th><th>Motor</th><th>Tur</th><th>Mesaj</th></tr></thead><tbody>{event_rows or '<tr><td colspan="4" class="muted">Olay yok.</td></tr>'}</tbody></table></details>
-<details><summary>Sorgular ({len(queries)})</summary>
-<table><thead><tr><th>Durum</th><th>Kategori</th><th>Sorgu</th><th>Motorlar</th><th class="right">Sonuc</th><th>Hata</th></tr></thead><tbody>{query_rows or '<tr><td colspan="6" class="muted">Sorgu yok.</td></tr>'}</tbody></table></details></div>
-<footer>DorkHit tarafindan uretildi · {_esc(_iso(time.time()))}</footer>
+<div class="panel"><details><summary>Engine events ({len(events)})</summary>
+<table><thead><tr><th>Time</th><th>Engine</th><th>Kind</th><th>Message</th></tr></thead><tbody>{event_rows or '<tr><td colspan="4" class="muted">No events.</td></tr>'}</tbody></table></details>
+<details><summary>Queries ({len(queries)})</summary>
+<table><thead><tr><th>Status</th><th>Category</th><th>Query</th><th>Engines</th><th class="right">Results</th><th>Error</th></tr></thead><tbody>{query_rows or '<tr><td colspan="6" class="muted">No queries.</td></tr>'}</tbody></table></details></div>
+<footer>Generated by DorkHit {_esc(__version__)} · developer {_esc(__developer_handle__)} · {_esc(_iso(time.time()))}</footer>
 </div><script>{HTML_JS}</script></body></html>"""
     return html_doc
 
@@ -517,7 +512,7 @@ def export_scan(store, scan_id: int, output_dir: str | Path, formats: list[str] 
             files.append(export_jsonl(data["results"], Path(f"{base}-results.jsonl")))
         elif fmt == "csv":
             files.append(export_csv(data["results"], Path(f"{base}-results.csv")))
-        elif fmt == "md" or fmt == "markdown":
+        elif fmt in ("md", "markdown"):
             files.append(export_markdown(data, Path(f"{base}-summary.md")))
         elif fmt == "txt":
             files.append(export_txt(data["results"], Path(f"{base}-results.txt")))
@@ -540,4 +535,11 @@ def write_single_report(store, scan_id: int, output: str | Path, fmt: str) -> st
         return export_markdown(data, path)
     if fmt == "txt":
         return export_txt(data["results"], path)
-    raise ValueError(f"Desteklenmeyen rapor formati: {fmt}")
+    raise ValueError(f"Unsupported report format: {fmt}")
+
+
+__all__ = [
+    "SEVERITY_STYLE", "STATUS_STYLES", "engine_labels", "validation_of", "build_report_data",
+    "export_json", "export_jsonl", "export_csv", "export_txt", "export_markdown", "export_html",
+    "render_html", "export_scan", "write_single_report",
+]
