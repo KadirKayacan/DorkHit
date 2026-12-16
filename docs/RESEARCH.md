@@ -1,6 +1,6 @@
 # Research Notes and Live Observations
 
-DorkHit v1.3.0 · developer [@kadirkayacan](https://github.com/kadirkayacan) · live checks performed 16 Dec 2026
+DorkHit v1.4.0 · developer [@kadirkayacan](https://github.com/kadirkayacan) · live checks performed 16 Dec 2026
 
 Before building DorkHit, the following open-source dorking/OSINT tools were reviewed (READMEs, CLI flags and source structure) and key endpoints were tested live. This document records what was learned and how it shaped DorkHit.
 

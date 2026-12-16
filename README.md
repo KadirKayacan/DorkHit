@@ -2,7 +2,7 @@
 
 **Advanced Google Dorking & OSINT Suite — combine 12 search engines, archives and subdomain intelligence without extra tools.**
 
-Developed by **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `1.3.0` · MIT License
+Developed by **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `1.4.0` · MIT License
 
 DorkHit turns Google dorking into a one-command activity. You do not need to know dork syntax: run a **preset** (`dorkhit find webcams`), answer plain-language questions in the guided menu, or describe what you want with flags (`--keyword`, `--title`, `--filetype`, `--site`). Behind the scenes DorkHit combines 12 search engines, official APIs, archive/index sources, HTTP validation and CVE verification — and it is completely self-contained (no external CLI tools required).
 
@@ -46,7 +46,7 @@ dorkhit find --site example.com --keyword password --filetype pdf --title report
 dorkhit find --site example.com --contains "index of" --filetype env
 dorkhit find confidential --site example.com            # positional words become keywords
 
-# 3) Guided interactive menu (just answer questions)
+# 3) Guided interactive menu (6 clean items: quick search, target scan, recon, CVE, history, settings)
 dorkhit
 
 # 4) Classic commands
@@ -64,7 +64,6 @@ Scan #4 done · target example.com · profile quick
 27 unique results · 23/23 queries · 1 blocked event · 2m 10s
 Verification: confirmed 4 · probable 6 · info 3 · not confirmed 2 · unverified 12
 Sources: bing 21 · urlscan 4 · wayback 2
-CVEs: 1 unique · 1 in NVD · 1 known exploited
 Reports: /home/user/.dorkhit/reports/scan-4
 
  1. Example login portal
@@ -138,17 +137,19 @@ All core functionality (searching, recon, validation, CVE verification, reports)
 
 ## Commands
 
+Primary commands shown by `dorkhit --help`: **`find`, `scan`, `recon`, `cve`, `report`, `results`, `config`, `doctor`**. Advanced power commands remain available (hidden from the main help to keep it clean): `search`, `recipes`, `sitescan`, `build`, `generate`, `dorks`, `subdomains`, `scans`, `engines`, `sites`, `web`, `tui`.
+
 | Command | Purpose |
 |---|---|
-| `find` | **Easiest**: presets or plain-language filters (`--site`, `--keyword`, `--contains`, `--title`, `--url`, `--filetype`, `--or-term`, `--exclude`, `--before/--after`, `--variants`). |
-| `recipes` | List/show presets (`webcams`, `city-cameras`, `leaked-documents`, ...). |
+| `find` | **Easiest**: presets, plain-language filters (`--site`, `--keyword`, `--contains`, `--title`, `--url`, `--filetype`, `--or-term`, `--exclude`, `--before/--after`, `--variants`) or a raw dork query (`dorkhit find 'site:example.com ext:env'`). |
+| `recipes` | List/show presets (`webcams`, `city-cameras`, `leaked-documents`, ...). Also `dorkhit find --list-presets`. |
 | `scan` | Target scan with built-in catalog. Positional target or `-t`; default profile `quick`. Supports multiple targets and `--target-file` (text, JSON or DorkHit recon JSON). |
 | `search` | Free-form dork query (positional or `-q`; stdin accepted). Default engine mode `quality`. |
 | `build` (`query`, `builder`) | Build dorks from operators and generate equivalent syntax variants (`ext↔filetype`, `|↔OR`, `site:www.`). `--list-operators` shows a reference. |
 | `generate` | Generate dork sets from keywords, extensions and an optional target. |
 | `dorks` | `list`, `stats`, `show <ID>`, `update [--sites]`, `export`. |
-| `recon` | Multi-source subdomains, DoH DNS, brute-force, HTTP probing, tech stack, TLS, security headers, takeover hints, Shodan InternetDB. |
-| `subdomains` | Recon without HTTP/Shodan (subdomains + DNS only). |
+| `recon` | Multi-source subdomains, DoH DNS, brute-force, HTTP probing, tech stack, TLS, security headers and takeover hints. |
+| `subdomains` | Recon without live HTTP probing (subdomains + DNS only). |
 | `cve` | Verify CVE IDs against NVD, CISA KEV and EPSS, or verify CVEs found in a submitted scan (`--scan last`). |
 | `engines` | Engine reliability scores, history, cooldown and quality ranking. `--reset` clears statistics. |
 | `results` | Filter stored results (`--engine`, `--domain`, `--status`, `--source-kind`, `--verdict`, `--snippets`, `--urls-only`). |
@@ -161,7 +162,7 @@ All core functionality (searching, recon, validation, CVE verification, reports)
 | `sitescan` | SiteDorks-style: one dork across many sites in batches (`--sites`, `--site-file`, `--batch`). |
 | `tui` | Interactive menu (also opens when `dorkhit` is run with no arguments in a terminal). |
 
-Useful scan options: `-e/--engine`, `--quality-top N`, `--multi-engines LIST`, `--exclude-domain`, `-p/--pages`, `--workers`, `--delay`, `--timeout`, `--proxy`, `-H/--header`, `--deep`, `--deep-sources`, `--smart`, `--verify`, `--verify-wayback`, `--no-cve-check`, `--limit`, `--limit-queries`, `--shuffle`, `-o/--output-dir`, `--formats`, `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
+Useful scan options: `-e/--engine`, `--quality-top N`, `--multi-engines LIST`, `--exclude-domain`, `-p/--pages`, `--workers`, `--delay`, `--timeout`, `--proxy`, `-H/--header`, `--deep`, `--deep-sources`, `--smart`, `--verify`, `--verify-wayback`, `--cve-check`, `--limit`, `--limit-queries`, `--shuffle`, `-o/--output-dir`, `--formats`, `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
 
 ```bash
 # Multiple targets and exclusions
@@ -183,7 +184,7 @@ dorkhit find webcams --site example.com --dry-run
 3. **Smart relaxation (`--smart`)** — when results are too few, the query is relaxed in stages: drop date filters and soft operators → drop `filetype/ext` → drop `site:` → unquote phrases → keywords only. Relaxed results carry `relaxed_from` and `variant` metadata.
 4. **Deep sources (`--deep`)** — for target-scoped queries, also query Wayback CDX, Common Crawl CDX, URLScan.io, and optionally grep.app/GitHub code search. Third-party-site dorks (e.g. `site:github.com "example.com"`) are skipped with an event because archive URL filtering would not match the dork intent.
 5. **Verification (`--verify`)** — fetches each result (read-only GET, first 64 KB) and records HTTP status, title, server, tech stack, TLS/security-header summary, security findings and an exposure verdict (see below). `find` enables this by default.
-6. **CVE verification** — extracts CVE IDs from results and verified page content, then checks NVD, CISA KEV and EPSS (unless `--no-cve-check`).
+6. **CVE verification (opt-in)** — when `--cve-check` is passed (or via `dorkhit cve`), CVE IDs explicitly present in result titles, snippets or URLs are checked against NVD, CISA KEV and EPSS. Page bodies and shared-host Shodan data are never turned into CVE lists.
 7. **Storage & reports** — everything is stored in SQLite (`~/.dorkhit/dorkhit.db`) with resume support; reports are written automatically to `~/.dorkhit/reports/scan-N/`.
 
 Query resume: press Ctrl+C during a scan; pending queries stay pending and the scan is marked `interrupted`. Continue with `dorkhit scan --resume last` (or `--resume <ID>`).
@@ -259,18 +260,18 @@ dorkhit generate -t example.com -k password --ext pdf,env,json --limit 50
 
 Passive sources run in parallel and fail independently; each source's status is reported. Free sources: **certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl**. Derived sources: **dns-records** (NS/MX/CNAME/TXT SPF `include:`, `a:`, `mx:`), **bruteforce** (DoH, wildcard detection), **search** (`--search-subs`: `site:*.domain -site:www.domain` via multi-engine search). Keyed sources (auto-enabled when the key is set, or `--sources all`): **VirusTotal** (`VIRUSTOTAL_API_KEY`), **AlienVault OTX** (`OTX_API_KEY`), **Shodan DNS** (`SHODAN_API_KEY`).
 
-Active layer: **DNS-over-HTTPS** (Google + Cloudflare JSON fallback) for apex A/AAAA/CNAME/MX/NS/TXT and per-host A/AAAA/CNAME; built-in **433-word** brute-force (or `--wordlist`), wildcard-aware; **takeover hints** from 60+ CNAME fingerprints; live HTTP probing with status/title/server/tech fingerprint; **TLS certificate summary** (issuer, subject, expiry days, SAN count); security-header presence (CSP, HSTS, XCTO, XFO, Referrer-Policy, Permissions-Policy); Shodan InternetDB port/tag/vuln enrichment.
+Active layer: **DNS-over-HTTPS** (Google + Cloudflare JSON fallback) for apex A/AAAA/CNAME/MX/NS/TXT and per-host A/AAAA/CNAME; built-in **433-word** brute-force (or `--wordlist`), wildcard-aware; **takeover hints** from 60+ CNAME fingerprints; live HTTP probing with status/title/server/tech fingerprint; **TLS certificate summary** (issuer, subject, expiry days, SAN count); security-header presence (CSP, HSTS, XCTO, XFO, Referrer-Policy, Permissions-Policy). Recon deliberately does not attach vulnerability/CVE lists to resolved IPs: shared hosting/CDN IPs would produce misleading results where the host itself is unreachable or unrelated.
 
 ```bash
 dorkhit recon example.com --brute
 dorkhit recon example.com --no-live --sources certspotter,rapiddns,urlscan,subdomaincenter,commoncrawl
 dorkhit recon example.com --search-subs --brute --json
-dorkhit subdomains example.com --sources all --no-live
+dorkhit subdomains example.com --sources all --no-live   # advanced command
 dorkhit recon -f domains.txt -o ./recon-out/          # multiple targets: one JSON per domain
 dorkhit scan --target-file recon.json --profile quick # feed discovered hosts into a scan
 ```
 
-Example live result (`example.com`, Dec 2026): 503 subdomains from 6 passive sources + brute-force (500 from subdomain.center; certspotter/urlscan/hackertarget/rapiddns/Common Crawl also contributed); crt.sh and wayback errored transiently and were reported. JSON fields: `subdomains`, `subdomain_details` (`host`, `sources`, `ips`, `cnames`, `takeover_candidate`, `takeover_service`), `dns`, `wildcard`, `bruteforce`, `search_subs`, `sources`, `hosts` (including `tech`, `tls`, `security_headers`), `shodan`.
+Example live result (`example.com`, Dec 2026): 503 subdomains from 6 passive sources + brute-force (500 from subdomain.center; certspotter/urlscan/hackertarget/rapiddns/Common Crawl also contributed); crt.sh and wayback errored transiently and were reported. JSON fields: `subdomains`, `subdomain_details` (`host`, `sources`, `ips`, `cnames`, `takeover_candidate`, `takeover_service`), `dns`, `wildcard`, `bruteforce`, `search_subs`, `sources`, `hosts` (including `tech`, `tls`, `security_headers`). Dead or unreachable hosts stay in `hosts` with their error and are never presented as live.
 
 ---
 
@@ -292,7 +293,7 @@ Examples of confirmation: URL ending in `.env` returning two or more environment
 
 ## CVE verification
 
-DorkHit extracts CVE IDs from result URLs, titles, snippets, verified page titles and page content (up to 64 KB). Each unique CVE is checked (max 20 per scan, cached 7 days in `~/.dorkhit/cache/cve_cache.json`):
+CVE verification is **on demand** (`dorkhit cve ...`) or opt-in for scans (`--cve-check`). DorkHit extracts CVE IDs only from explicit result fields (URL, title, snippet, page title), never from arbitrary page bodies or from shared-IP Shodan vulnerability data. Each unique CVE is checked (max 20 per scan, cached 7 days in `~/.dorkhit/cache/cve_cache.json`):
 
 | Source | What it proves |
 |---|---|
@@ -309,8 +310,8 @@ Verification labels: `NVD: verified`, `NVD: verified, known exploited (KEV)`, `N
 dorkhit cve CVE-2024-3400 CVE-2021-44228
 dorkhit cve --scan last
 dorkhit cve --scan last --json
-dorkhit scan example.com --profile bugbounty --verify          # CVEs are checked automatically
-dorkhit scan example.com --no-cve-check                        # skip CVE lookups
+dorkhit scan example.com --profile bugbounty --verify --cve-check   # opt-in CVE check for mention fields
+dorkhit cve --scan last                                             # verify CVEs mentioned in a stored scan
 ```
 
 Live example: `CVE-2024-3400` → NVD verified, CVSS 10.0 critical, KEV known exploited, EPSS ~100%. Set `NVD_API_KEY` for faster NVD rate limits; `--no-delay` skips polite spacing.
@@ -319,7 +320,7 @@ Live example: `CVE-2024-3400` → NVD verified, CVSS 10.0 critical, KEV known ex
 
 ## Output, reports and dashboard
 
-- **Clean terminal output**: single-line progress (`[12/23] 3 results (bing)  query`), a 4–5 line scan summary, numbered result blocks that never wrap into each other, aggregated blocked-engine line, and a compact CVE panel.
+- **Clean terminal output**: single-line progress (`[12/23] 3 results (bing)  query`), a 4–5 line scan summary (or a clear hint when every engine was blocked), numbered result blocks that never wrap into each other, aggregated blocked-engine line, and an optional compact CVE panel. Every human-readable output ends with the developer credit line `DorkHit v1.4.0 · developed by @kadirkayacan`.
 - **Control volume**: `--show N` (default 15), `--snippets`, `-s/--silent` (URLs only), `--json`, `--stream-jsonl FILE`, `--no-report`.
 - **Automatic reports** in `~/.dorkhit/reports/scan-N/`: `scan-N-report.html` (self-contained dark UI with filters: search, source, kind, HTTP status, validation verdict; CVE table; events; queries; developer credit), `scan-N-results.json`, `scan-N-results.csv` (includes verdict, evidence, CVEs), `scan-N-summary.md`.
 - **More formats**: `dorkhit report last --formats all -o out/` (adds JSONL and TXT).
@@ -338,7 +339,7 @@ Config file: `~/.dorkhit/config.toml` (`dorkhit config show`, mask secrets). Env
 | `DORKHIT_ENGINE`, `DORKHIT_PROXY`, `DORKHIT_DELAY`, `DORKHIT_TIMEOUT` | Quick overrides |
 | `GOOGLE_API_KEY`, `GOOGLE_CX` | Official Google Programmable Search JSON API (free tier) |
 | `GITHUB_TOKEN` / `GH_TOKEN` | GitHub code search |
-| `SHODAN_API_KEY` | Shodan DNS subdomain source (InternetDB enrichment is keyless) |
+| `SHODAN_API_KEY` | Optional Shodan DNS subdomain source (no vulnerability lists are attached to recon results) |
 | `VIRUSTOTAL_API_KEY` | VirusTotal subdomain source |
 | `OTX_API_KEY` | AlienVault OTX passive DNS subdomain source |
 | `NVD_API_KEY` | Higher NVD rate limit for CVE verification |

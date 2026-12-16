@@ -24,7 +24,7 @@ from .query import (
 )
 from .report import build_report_data, export_scan
 from .storage import Storage
-from .ui import render_cves, render_events, render_results, render_scan_summary
+from .ui import footer, render_cves, render_events, render_results, render_scan_summary
 from .utils import canonicalize_url, is_search_engine_url, normalize_domain, root_domain, truncate
 
 DEFAULT_RUN_OPTIONS: dict[str, Any] = {
@@ -50,7 +50,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "label": "",
     "auto_report": True,
     "exclude_domains": [],
-    "cve_check": True,
+    "cve_check": False,
 }
 
 
@@ -476,3 +476,5 @@ def print_scan_result(store: Storage, summary: ScanSummary, console: Console, *,
         render_cves(console, {"summary": data["stats"].get("cve_summary") or {}, "cves": cves})
     if events:
         render_events(console, data["events"])
+    console.print()
+    footer(console)

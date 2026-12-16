@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -30,7 +31,7 @@ from .report import build_report_data, export_scan, write_single_report
 from .scanner import Scanner, print_scan_result
 from .storage import Storage
 from .ui import (
-    banner, print_json, render_cves, render_dorks_table, render_health_table, render_queries_table,
+    banner, footer, print_json, render_cves, render_dorks_table, render_health_table, render_queries_table,
     render_recon, render_results, render_scans_table, render_validation,
 )
 from .utils import beautiful_host, normalize_domain, truncate
@@ -38,45 +39,26 @@ from .web import serve_dashboard
 
 EPILOG = f"""\
 Examples:
-  # Easiest way: presets (webcams, city cameras, leaked documents, exposed secrets, ...)
+  # Easiest: presets (webcams, city cameras, leaked documents, exposed secrets...)
   dorkhit find webcams
   dorkhit find city-cameras
   dorkhit find leaked-documents --site example.com
-  dorkhit find exposed-secrets --site example.com --verify
 
-  # Plain-language search builder (no dork syntax needed)
+  # Plain-language search (no dork syntax needed)
   dorkhit find --site example.com --keyword password --filetype pdf --title report
-  dorkhit find "index of" --site example.com --contains backup
+  dorkhit find 'site:example.com ext:env'            # raw dork queries also work
 
-  # Classic dork search and target scan (scan defaults to the 'quick' profile)
-  dorkhit search 'site:example.com ext:env'
+  # Target scan, recon and CVE lookup
   dorkhit scan example.com
-  dorkhit scan example.com --profile bugbounty --deep --verify
-  dorkhit scan example.com --profile quick --dry-run
-
-  # More engines: quality (default), auto fallback, or multi fan-out
-  dorkhit search 'intitle:"index of" "parent directory"' -e multi
-  dorkhit engines
-
-  # Recon: subdomains from many sources, DoH, brute-force, live hosts, TLS/tech
   dorkhit recon example.com --brute
-  dorkhit subdomains example.com --sources subdomaincenter,commoncrawl,certspotter
-  dorkhit subdomains example.com --brute --search-subs
-
-  # Dork builder and catalog
-  dorkhit build -t example.com --inurl admin --filetype env,ini --variants 3
-  dorkhit dorks update
-  dorkhit dorks list --search phpmyadmin --limit 10
-  dorkhit recipes
-
-  # CVE verification (NVD + CISA KEV + EPSS)
   dorkhit cve CVE-2024-3400
-  dorkhit cve --scan last
 
-  # Reports and live dashboard
+  # Results, reports and configuration
+  dorkhit results last --verdict confirmed
   dorkhit report last -f html --open
-  dorkhit web --scan last
+  dorkhit config show
 
+Run 'dorkhit' with no arguments for the guided menu.
 Developer: {__developer_handle__}
 """
 
@@ -148,7 +130,7 @@ def add_run_options(parser: argparse.ArgumentParser, *, target_mode: bool = Fals
     parser.add_argument("--verify", action="store_true",
                         help="Fetch every result and attach HTTP status, tech stack and an evidence-based exposure verdict")
     parser.add_argument("--verify-wayback", action="store_true", help="Also look up a Wayback snapshot during verification")
-    parser.add_argument("--no-cve-check", action="store_true", help="Do not verify CVE IDs found in results")
+    parser.add_argument("--cve-check", action="store_true", help="Verify CVE IDs mentioned in result titles/snippets (off by default)")
     parser.add_argument("--no-fallback", action="store_true", help="Do not fall back to other engines/modes")
     parser.add_argument("--limit", type=int, default=None, dest="limit_per_query", help="Max results per query (0 = unlimited)")
     parser.add_argument("--limit-queries", type=int, default=None, help="Max queries to run")
@@ -238,7 +220,7 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
         "stream_jsonl": getattr(args, "stream_jsonl", None) or "",
         "target": "",
         "exclude_domains": [d.strip() for d in (getattr(args, "exclude_domain", None) or []) if d.strip()],
-        "cve_check": not bool(getattr(args, "no_cve_check", False)),
+        "cve_check": bool(getattr(args, "cve_check", False)),
     }
 
 
@@ -407,6 +389,8 @@ def cmd_scan(args: argparse.Namespace, ctx: Ctx) -> int:
                                       + (f" · {build_info.get('skipped_invalid')} invalid skipped" if build_info.get("skipped_invalid") else ""),
                                       markup=False)
                     render_queries_table(ctx.console, items, limit=args.show if args.show > 0 else 60)
+            if not args.json_output and not args.silent:
+                footer(ctx.console)
             if args.json_output:
                 print_json(dry_results[0] if len(dry_results) == 1 else dry_results)
             return 0
@@ -454,9 +438,42 @@ def cmd_find(args: argparse.Namespace, ctx: Ctx) -> int:
     if getattr(args, "list_presets", False):
         return cmd_recipes(argparse.Namespace(name=None, json_output=args.json_output), ctx)
 
+    # Raw dork queries passed to find (e.g. dorkhit find 'site:example.com ext:env')
+    subjects = list(getattr(args, "subject", None) or [])
+    raw_like = [t for t in subjects if re.search(r"\b(?:site|inurl|intitle|intext|allinurl|allintitle|allintext|filetype|ext|before|after|inanchor):", t, re.I) or "|" in t]
+    if raw_like and not (args.preset or args.keyword or args.site or args.contains or args.title or args.url or args.filetype):
+        options = build_run_options(args, ctx.cfg)
+        if getattr(args, "no_verify", False):
+            options["verify"] = False
+        else:
+            options["verify"] = True
+        if getattr(args, "limit_per_query", None) is None:
+            options["limit_per_query"] = 20
+        store = _open_store(ctx.cfg)
+        try:
+            scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=bool(args.silent or args.json_output))
+            items = scanner.build_search_queries(subjects, options)
+            if not items:
+                ctx.console.print("No valid queries.", markup=False)
+                return 2
+            if args.dry_run:
+                if args.json_output:
+                    print_json({"queries": [it.to_dict() for it in items]})
+                elif args.silent:
+                    for it in items:
+                        print(it.query)
+                else:
+                    render_queries_table(ctx.console, items, limit=60)
+                    footer(ctx.console)
+                return 0
+            summary = scanner.run(items, options=options, kind="find", target="", profile="dork")
+            return _emit_scan_output(store, summary, args, ctx)
+        finally:
+            store.close()
+
     preset_names: list[str] = list(args.preset or [])
     keywords: list[str] = list(args.keyword or [])
-    for token in (getattr(args, "subject", None) or []):
+    for token in subjects:
         # A positional word is treated as a preset name unless manual filters/keywords were already given.
         manual_filters_given = bool(keywords or args.contains or args.title or args.url or args.filetype
                                     or args.or_term or args.phrase or args.before or args.after)
@@ -587,6 +604,7 @@ def cmd_find(args: argparse.Namespace, ctx: Ctx) -> int:
             label = f"presets={','.join(preset_names)} " if preset_names else ""
             ctx.console.print(f"Dry run: {label}sites={','.join(sites) if sites else '-'} · {len(items)} queries", markup=False)
             render_queries_table(ctx.console, items, limit=args.show if args.show > 0 else 60)
+            footer(ctx.console)
         return 0
 
     quiet = bool(args.silent or args.json_output)
@@ -878,6 +896,8 @@ def _load_domain_list(args: argparse.Namespace) -> list[str]:
         if domain and domain not in domains:
             domains.append(domain)
 
+    for raw in getattr(args, "domains_pos", None) or []:
+        add(raw)
     for raw in getattr(args, "domain", None) or []:
         add(raw)
     file_path = getattr(args, "file", None)
@@ -947,7 +967,6 @@ def cmd_recon(args: argparse.Namespace, ctx: Ctx) -> int:
         timeout=float(getattr(args, "timeout", None) or ctx.cfg.get("general.timeout", 8) or 8),
         workers=int(getattr(args, "workers", None) or 8),
         max_hosts=int(getattr(args, "max_hosts", 0) or 0),
-        check_shodan=not bool(getattr(args, "no_shodan", False)),
         brute=bool(getattr(args, "brute", False)),
         wordlist=getattr(args, "wordlist", None),
         sources=sources,
@@ -967,12 +986,13 @@ def cmd_recon(args: argparse.Namespace, ctx: Ctx) -> int:
                 ctx.console.print(f"JSON saved: {path}", markup=False)
     if json_mode:
         print_json(results[0] if len(results) == 1 else results)
+    else:
+        footer(ctx.console)
     return 0
 
 
 def cmd_subdomains(args: argparse.Namespace, ctx: Ctx) -> int:
     args.no_live = True
-    args.no_shodan = True
     return cmd_recon(args, ctx)
 
 
@@ -992,6 +1012,7 @@ def cmd_cve(args: argparse.Namespace, ctx: Ctx) -> int:
         else:
             ctx.console.print()
             render_cves(ctx.console, results)
+            footer(ctx.console)
         return 0
     store = _open_store(ctx.cfg)
     try:
@@ -1003,6 +1024,7 @@ def cmd_cve(args: argparse.Namespace, ctx: Ctx) -> int:
         else:
             ctx.console.print(f"Scan #{scan_id}", markup=False)
             render_cves(ctx.console, report)
+            footer(ctx.console)
         return 0
     finally:
         store.close()
@@ -1065,6 +1087,7 @@ def cmd_results(args: argparse.Namespace, ctx: Ctx) -> int:
             ctx.console.print(f"Scan #{scan_id} · {len(rows)} results", markup=False)
             render_results(ctx.console, rows, limit=args.limit if args.limit and args.limit > 0 else len(rows),
                            show_snippet=args.snippets)
+            footer(ctx.console)
         return 0
     finally:
         store.close()
@@ -1078,6 +1101,7 @@ def cmd_scans(args: argparse.Namespace, ctx: Ctx) -> int:
             print_json(scans)
         else:
             render_scans_table(ctx.console, scans)
+            footer(ctx.console)
         return 0
     finally:
         store.close()
@@ -1227,6 +1251,7 @@ def cmd_engines(args: argparse.Namespace, ctx: Ctx) -> int:
     ctx.console.print("History: runs/success/empty/blocked/errors · quality queries the top-ranked engines in parallel "
                       "and falls back to the next tier when nothing is found.", markup=False)
     ctx.console.print(f"Stats file: {info['stats_file']}", markup=False)
+    footer(ctx.console)
     return 0
 
 
@@ -1296,6 +1321,7 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     ctx.console.print("Tips: for reliable Google results set GOOGLE_API_KEY + GOOGLE_CX (free CSE) or install Playwright "
                       "and enable general.google_playwright. Without keys, quality mode still combines the best working engines "
                       "and --deep adds archive sources. Use 'dorkhit find <preset>' for the easiest scans.", markup=False)
+    footer(ctx.console)
     return 0
 
 
@@ -1338,8 +1364,11 @@ def build_parser() -> argparse.ArgumentParser:
     add_global_flags(parser)
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    def new_sub(name: str, help_text: str, **kwargs: Any) -> argparse.ArgumentParser:
-        p = sub.add_parser(name, help=help_text, description=help_text, **kwargs)
+    def new_sub(name: str, help_text: str, hidden: bool = False, **kwargs: Any) -> argparse.ArgumentParser:
+        if hidden:
+            p = sub.add_parser(name, description=help_text, **kwargs)
+        else:
+            p = sub.add_parser(name, help=help_text, description=help_text, **kwargs)
         add_global_flags(p, suppress=True)
         return p
 
@@ -1366,13 +1395,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_find)
 
     # recipes
-    p = new_sub("recipes", "List or inspect ready-made dork presets (webcams, city cameras, secrets, documents...)")
+    p = new_sub("recipes", "List or inspect ready-made dork presets (webcams, city cameras, secrets, documents...)", hidden=True)
     p.add_argument("name", nargs="?", default=None, help="Preset name to inspect")
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_recipes)
 
     # search
-    p = new_sub("search", "Run one or more dork queries (default engine mode: quality)")
+    p = new_sub("search", "Run one or more dork queries (default engine mode: quality)", hidden=True)
     p.add_argument("query_pos", nargs="*", help="Dork query (positional)")
     p.add_argument("-q", "--query", action="append", default=[], help="Dork query (repeatable; stdin also accepted)")
     add_run_options(p)
@@ -1396,7 +1425,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_scan)
 
     # sitescan
-    p = new_sub("sitescan", "SiteDorks-style: run one dork across many sites in batches")
+    p = new_sub("sitescan", "SiteDorks-style: run one dork across many sites in batches", hidden=True)
     p.add_argument("-q", "--query", required=True, help="Dork to run across sites")
     p.add_argument("--sites", default="all", help="Site categories (comma separated) or all: cloud,dev,paste,docs,social,forms,fin,ai,storage,orgs,comm,shortener,edu,tr,sitedorks")
     p.add_argument("--site-file", default=None, help="Extra site list (CSV domain,category or plain lines)")
@@ -1406,7 +1435,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_sitescan)
 
     # build
-    p = new_sub("build", "Build a dork from operators and generate syntax variants", aliases=["query", "builder"])
+    p = new_sub("build", "Build a dork from operators and generate syntax variants", hidden=True, aliases=["query", "builder"])
     p.add_argument("-t", "--target", default=None, help="Target domain (added as site:)")
     p.add_argument("--site", action="append", default=[], help="site: value (repeatable)")
     p.add_argument("--inurl", action="append", default=[], help="inurl: value")
@@ -1429,7 +1458,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_build)
 
     # generate
-    p = new_sub("generate", "Generate dork sets from keywords, extensions and an optional target")
+    p = new_sub("generate", "Generate dork sets from keywords, extensions and an optional target", hidden=True)
     p.add_argument("-t", "--target", default=None, help="Target domain (prefixed with site:)")
     p.add_argument("-k", "--keyword", action="append", required=True, help="Keyword (repeatable)")
     p.add_argument("--ext", default="", help="Comma-separated file extensions (pdf,docx,xlsx...)")
@@ -1440,7 +1469,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_generate)
 
     # dorks
-    p = new_sub("dorks", "Dork catalog: list, search, stats, GHDB update, export")
+    p = new_sub("dorks", "Dork catalog: list, search, stats, GHDB update, export", hidden=True)
     dsub = p.add_subparsers(dest="dorks_command", metavar="SUBCOMMAND")
     dp = dsub.add_parser("list", help="List dorks")
     add_global_flags(dp, suppress=True)
@@ -1482,11 +1511,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda args, ctx: (p.print_help(), 0)[1])
 
     # recon
-    p = new_sub("recon", "Target recon: multi-source subdomains, DoH DNS, live hosts, tech, TLS, Shodan InternetDB")
+    p = new_sub("recon", "Target recon: multi-source subdomains, DoH DNS, live hosts, tech stack and TLS")
+    p.add_argument("domains_pos", nargs="*", help="Target domain(s), e.g. dorkhit recon example.com")
     p.add_argument("-d", "--domain", action="append", default=[], metavar="DOMAIN", help="Target domain (repeatable)")
     p.add_argument("-f", "--file", default=None, metavar="FILE", help="File with target domains")
     p.add_argument("--no-live", action="store_true", help="Skip HTTP probing (subdomains + DNS only)")
-    p.add_argument("--no-shodan", action="store_true", help="Skip Shodan InternetDB enrichment")
     p.add_argument("--no-doh", action="store_true", help="Skip DoH DNS resolution and apex records")
     p.add_argument("--brute", action="store_true", help="Active subdomain brute-force with wordlist over DoH")
     p.add_argument("--wordlist", default=None, metavar="FILE", help="Brute-force wordlist (default: built-in list)")
@@ -1502,7 +1531,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_recon)
 
     # subdomains
-    p = new_sub("subdomains", "Subdomain discovery only: passive sources + DoH + optional brute-force")
+    p = new_sub("subdomains", "Subdomain discovery only: passive sources + DoH + optional brute-force", hidden=True)
+    p.add_argument("domains_pos", nargs="*", help="Target domain(s)")
     p.add_argument("-d", "--domain", action="append", default=[], metavar="DOMAIN", help="Target domain (repeatable)")
     p.add_argument("-f", "--file", default=None, metavar="FILE", help="File with target domains")
     p.add_argument("--brute", action="store_true", help="Active brute-force over DoH")
@@ -1553,13 +1583,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_results)
 
     # scans
-    p = new_sub("scans", "List scan history")
+    p = new_sub("scans", "List scan history", hidden=True)
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_scans)
 
     # engines
-    p = new_sub("engines", "Engine reliability scores, history and quality ranking")
+    p = new_sub("engines", "Engine reliability scores, history and quality ranking", hidden=True)
     p.add_argument("--json", dest="json_output", action="store_true")
     p.add_argument("--reset", action="store_true", help="Reset reliability statistics")
     p.set_defaults(func=cmd_engines)
@@ -1591,7 +1621,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda args, ctx: (p.print_help(), 0)[1])
 
     # sites
-    p = new_sub("sites", "Site collections (SiteDorks-style)")
+    p = new_sub("sites", "Site collections (SiteDorks-style)", hidden=True)
     ssub = p.add_subparsers(dest="sites_command", metavar="SUBCOMMAND")
     sp = ssub.add_parser("list", help="List categories")
     add_global_flags(sp, suppress=True)
@@ -1617,14 +1647,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_doctor)
 
     # web
-    p = new_sub("web", "Live web dashboard (auto-refreshing HTML while a scan runs)")
+    p = new_sub("web", "Live web dashboard (auto-refreshing HTML while a scan runs)", hidden=True)
     p.add_argument("--scan", default="last", help="Scan ID or 'last'")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
     p.set_defaults(func=cmd_web)
 
     # tui
-    p = new_sub("tui", "Interactive menu")
+    p = new_sub("tui", "Interactive menu", hidden=True)
     p.add_argument("--no-banner", action="store_true")
     p.set_defaults(func=cmd_tui)
 

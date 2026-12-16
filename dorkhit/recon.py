@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .config import Config
-from .engines.indexes import shodan_internetdb
 from .enrich import resolve_ip, verify_url
 from .subdomains import DohResolver, enumerate_subdomains, load_wordlist
 from .utils import beautiful_host, normalize_domain
@@ -157,7 +156,6 @@ def run_recon(
     timeout: float = 8.0,
     workers: int = 8,
     max_hosts: int = 0,
-    check_shodan: bool = True,
     brute: bool = False,
     wordlist: str | None = None,
     sources: list[str] | None = None,
@@ -182,7 +180,6 @@ def run_recon(
         "bruteforce": {"enabled": False, "wordlist_size": 0, "checked": 0, "found": 0},
         "search_subs": {"enabled": False, "found": 0, "note": ""},
         "hosts": [],
-        "shodan": {},
         "notes": [],
         "live_count": 0,
     }
@@ -257,24 +254,6 @@ def run_recon(
     result["hosts"] = probed
     result["live_count"] = sum(1 for item in probed if item.get("status_code"))
 
-    if check_shodan:
-        ips: list[str] = []
-        for item in probed:
-            for ip in [item.get("ip")] + list(item.get("ips") or []):
-                if ip and ip not in ips and not ip.startswith("127."):
-                    ips.append(ip)
-        shodan: dict[str, Any] = {}
-        for ip in ips[:10]:
-            data = shodan_internetdb(ip, timeout=min(timeout, 8.0))
-            if data:
-                shodan[ip] = {
-                    "ports": data.get("ports") or [],
-                    "hostnames": data.get("hostnames") or [],
-                    "tags": data.get("tags") or [],
-                    "vulns": data.get("vulns") or [],
-                    "cpes": data.get("cpes") or [],
-                }
-        result["shodan"] = shodan
     result["elapsed"] = round(time.monotonic() - started, 2)
     return result
 

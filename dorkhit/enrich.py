@@ -11,7 +11,6 @@ from typing import Any
 
 import requests
 
-from .cve import extract_cves
 from .utils import random_ua
 from .validate import assess_exposure
 
@@ -250,7 +249,7 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         info["validation"] = assess_exposure(
             url, full_headers, body, info["content_type"], info["page_title"], info["status_code"],
         )
-        info["cves"] = extract_cves(" ".join([url, info["page_title"], body[:20000]]))[:10]
+        info["cves"] = []
         if not info["content_length"]:
             info["content_length"] = total
         response.close()

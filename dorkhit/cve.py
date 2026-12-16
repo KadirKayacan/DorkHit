@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 import requests
 
 CVE_RE = re.compile(r"\bCVE-(\d{4})-(\d{4,7})\b", re.I)
-USER_AGENT = "DorkHit/1.3 (+https://github.com/kadirkayacan)"
+USER_AGENT = "DorkHit/1.4 (+https://github.com/kadirkayacan)"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 EPSS_URL = "https://api.first.org/data/v1/epss"
@@ -421,14 +421,9 @@ def build_cve_report(results: Iterable[dict[str, Any]], config: Any = None, *, r
     """Extracts CVEs from stored result rows, verifies them and classifies context."""
     mentions: dict[str, list[dict[str, Any]]] = {}
     for row in results:
-        meta = row.get("metadata") or {}
-        verification = meta.get("verification") if isinstance(meta, dict) else {}
+        # Only explicit fields from the search result are used: page bodies can mention
+        # unrelated CVEs and must not create noise in a scan report.
         pieces = [row.get("url") or "", row.get("title") or "", row.get("snippet") or "", row.get("page_title") or ""]
-        if isinstance(verification, dict):
-            pieces.extend(str(x) for x in (verification.get("cves") or []))
-            validation = verification.get("validation")
-            if isinstance(validation, dict):
-                pieces.extend(str(x) for x in (validation.get("evidence") or []))
         cves = extract_cves(" ".join(pieces))
         for cve in cves:
             mentions.setdefault(cve, []).append({

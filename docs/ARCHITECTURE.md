@@ -1,6 +1,6 @@
 # DorkHit Architecture
 
-DorkHit v1.3.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
+DorkHit v1.4.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
 This document explains how a query flows through DorkHit and how to extend it.
 
@@ -29,19 +29,19 @@ Storage (storage.py, SQLite) → reports (report.py) → console (ui.py)
 | Module | Responsibility |
 |---|---|
 | `cli.py` | Argparse command tree (find, recipes, search, scan, sitescan, build, generate, dorks, recon, subdomains, cve, report, results, scans, engines, config, sites, doctor, web, tui). Builds context (`Ctx`: cfg + console) and routes clean output. |
-| `tui.py` | English interactive menu: guided search, presets, target scans, catalog, builder, recon, CVE lookup, engines, settings. |
+| `tui.py` | Minimal 6-item English menu: quick search (presets or plain filters), target scan, recon, CVE lookup, history & reports, settings & status. |
 | `ui.py` | Clean single-line-safe Rich Text renderers: banner (with developer credit), scan summary, numbered result blocks with verdict badges, CVE panel, recon view, history table. |
 | `config.py` | Defaults + `~/.dorkhit/config.toml` + environment variables. New keys: `nvd_api_key`, `virustotal_api_key`, `otx_api_key`; general defaults: `engine="quality"`, `quality_top_n=4`. |
 | `query.py` | Operator tokenizer/validator (`validate_query` returns English issues), `extract_query_info`, scoping (`apply_scope`, placeholder preservation for bare `www.` targets), `apply_exclusions`, `expand_sites`, `relax_variants`, `generate_dorks`, `build_query`, `operator_variants`. |
 | `recipes.py` | 14 presets (`webcams`, `city-cameras`, `exposed-secrets`, `leaked-documents`, `backup-files`, `admin-logins`, `directory-listings`, `config-files`, `databases`, `wordpress`, `iot-devices`, `cloud-buckets`, `source-code-leaks`, `login-pages`) with scope modes `auto`, `global`, `target`. `build_recipe_queries()` fills placeholders, scopes `auto` queries to the target, skips inapplicable items, validates and deduplicates. |
 | `relevance.py` | Drops results violating `site:`, `-site:`, `filetype/ext` or keyword constraints. An engine returning only noise is treated as blocked (poisoned results) and put on cooldown. |
-| `scanner.py` | Query building (catalog, search, exclusions), parallel execution, progress lines capped to terminal width, `--smart`, `--deep`, verification, CVE enrichment, report export, interrupt/resume, JSONL streaming. Default options include `cve_check=True`. |
+| `scanner.py` | Query building (catalog, search, exclusions), parallel execution, progress lines capped to terminal width, `--smart`, `--deep`, verification, CVE enrichment, report export, interrupt/resume, JSONL streaming. Default options include `cve_check=False` (opt-in). |
 | `storage.py` | SQLite schema: `scans`, `queries`, `results` (unique per scan + canonical URL, metadata JSON merges `seen_in`), `events`. Thread-safe with `RLock`, WAL mode. |
-| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint (`detect_tech`), security-header presence, `assess_exposure`, CVE extraction from page text, optional Wayback availability. `verify_result_rows` runs in parallel and stores verification JSON. |
+| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint (`detect_tech`), security-header presence, `assess_exposure`, optional Wayback availability. `verify_result_rows` runs in parallel and stores verification JSON. |
 | `validate.py` | Evidence-based exposure classifier: `detect_kind` from URL patterns and `assess_exposure` with signatures for `.env`, Git config/HEAD, SQL dumps, private keys, AWS/Google/service-account credentials, JWT/tokens in config, source maps, phpinfo, directory listings, camera streams/interfaces, API docs, actuator, login pages, soft-404/block detection. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. Secret values are never included in evidence. |
 | `cve.py` | `extract_cves`, `normalize_cve`, `is_reference_result` / `classify_context` (advisory/reference vs mention), `verify_cve` (NVD API 2.0 + CISA KEV + FIRST EPSS, 7-day cache, 24h KEV cache), `verify_cves`, `build_cve_report` (context per result, summary counts, disclaimer), `enrich_scan_cves`. |
 | `subdomains.py` | Passive sources (keyless: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl; keyed: VirusTotal, OTX, Shodan DNS), DNS-derived hosts, external `extra_hosts` (`search`), DoH resolver, wildcard-aware brute-force, takeover fingerprints, `enumerate_subdomains`. |
-| `recon.py` | Orchestrates enumeration, optional `--search-subs` (multi-engine query `site:*.domain -site:www.domain -site:domain`), live HTTP probing (`_probe`), technology detection, TLS certificate summary (`_tls_info`), Shodan InternetDB enrichment, multi-domain handling. |
+| `recon.py` | Orchestrates enumeration, optional `--search-subs` (multi-engine query `site:*.domain -site:www.domain -site:domain`), live HTTP probing (`_probe`), technology detection, TLS certificate summary (`_tls_info`), multi-domain handling. No vulnerability lists are attached to resolved IPs (shared hosting/CDN IPs would be misleading). |
 | `report.py` | `build_report_data` (stats merge saved CVEs and validation counts), exports JSON/JSONL/CSV/TXT/Markdown and a self-contained HTML report with filters, verdict badges, CVE table and developer credit. |
 | `web.py` | Live dashboard (`ThreadingHTTPServer`), routes `/`, `/api/results`, `/api/stats`. |
 | `engines/` | 12 engine implementations + `EngineManager`. `EngineManager` manages lazy engine creation, reliability statistics (`cache/engine_stats.json`), cooldowns, quality scoring/ranking multi-tier search, multi fan-out merging, deep source calls with source cooldowns, and health checks. |
@@ -71,7 +71,7 @@ Stored under `result.metadata.verification` along with `tech`, `headers`, `secur
 
 `enrich_scan_cves(store, scan_id, config)` → `build_cve_report(rows, config)`:
 
-- Extract CVE IDs from URL/title/snippet/page title/verification CVEs and evidence; build mention list with context `reference` (domain in advisory/reference list) or `mention` (any other page).
+- Extract CVE IDs only from URL/title/snippet/page title (never from page bodies); build mention list with context `reference` (domain in advisory/reference list) or `mention` (any other page).
 - Verify up to 20 unique CVEs (most mentioned first) via `verify_cve`: NVD API 2.0 (polite spacing: 6.2 s without `NVD_API_KEY`, 1.1 s with key; skipped only on first call), CISA KEV feed (24h cache), FIRST EPSS. Results cached 7 days in `cache/cve_cache.json`.
 - Verification labels: `verified`, `verified_known_exploited`, `not_found`, `unverified`, `invalid`. Network errors never become `not_found`.
 - Summary includes counts and the note that a CVE mention is not proof the site is vulnerable. Stored in `scan.stats_json` so reports include it.

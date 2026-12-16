@@ -318,7 +318,7 @@ class ReconTests(unittest.TestCase):
             def get(self, key, default=None):
                 return default
         with mock.patch("dorkhit.recon.enumerate_subdomains", return_value=enum):
-            data = run_recon(Cfg(), "example.com", live=False, check_shodan=False)
+            data = run_recon(Cfg(), "example.com", live=False)
         self.assertEqual(data["subdomains"], ["www.example.com"])
         self.assertEqual(data["hosts"], [])
         self.assertEqual(data["dns"]["A"], ["1.2.3.4"])
@@ -347,7 +347,7 @@ class ReconTests(unittest.TestCase):
 
         with mock.patch("dorkhit.recon._search_subdomains", return_value=(["search.example.com"], "")) as mock_search, \
              mock.patch("dorkhit.recon.enumerate_subdomains", side_effect=fake_enum):
-            data = run_recon(Cfg(), "example.com", live=False, check_shodan=False, search_subs=True)
+            data = run_recon(Cfg(), "example.com", live=False, search_subs=True)
         mock_search.assert_called_once()
         self.assertEqual(captured.get("extra_hosts"), ["search.example.com"])
         self.assertEqual(captured.get("api_keys"), {"virustotal": "vt-key", "otx": "", "shodan": "sh-key"})
@@ -377,15 +377,15 @@ class ReconTests(unittest.TestCase):
         with mock.patch("dorkhit.recon.enumerate_subdomains", return_value=enum), \
              mock.patch("dorkhit.recon.verify_url", side_effect=fake_verify), \
              mock.patch("dorkhit.recon._tls_info", return_value={"issuer": "Test CA", "days_left": 42}), \
-             mock.patch("dorkhit.recon.resolve_ip", return_value="1.2.3.4"), \
-             mock.patch("dorkhit.recon.shodan_internetdb", return_value={"ports": [80, 443], "hostnames": [], "tags": ["cdn"], "vulns": [], "cpes": []}):
-            data = run_recon(Cfg(), "example.com", live=True, check_shodan=True, timeout=3)
+             mock.patch("dorkhit.recon.resolve_ip", return_value="1.2.3.4"):
+            data = run_recon(Cfg(), "example.com", live=True, timeout=3)
         self.assertEqual(len(data["hosts"]), 2)  # apex + www
         self.assertEqual(data["hosts"][0]["host"], "example.com")
         self.assertEqual(data["live_count"], 2)
         www = next(h for h in data["hosts"] if h["host"] == "www.example.com")
         self.assertIn("WordPress", www["tech"])
-        self.assertIn("1.2.3.4", data["shodan"])
+        self.assertNotIn("shodan", data)
+        self.assertEqual(www["tls"].get("issuer"), "Test CA")
 
     def test_detect_tech(self):
         tech = detect_tech({"server": "nginx", "x-powered-by": "PHP/8.2", "cf-ray": "abc", "set-cookie": "PHPSESSID=1; wordpress_test_cookie=1"},

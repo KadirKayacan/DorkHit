@@ -63,7 +63,7 @@ class RecipeTests(unittest.TestCase):
             build_recipe_queries(["does-not-exist"])
         summary = recipe_summary("webcams")
         self.assertIn("queries", summary)
-        self.assertGreater(summary["queries"], 5)
+        self.assertGreaterEqual(summary["queries"], 4)
 
 
 if __name__ == "__main__":

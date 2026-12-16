@@ -48,6 +48,11 @@ def banner(console: Console) -> None:
     console.print(Panel(lines, border_style="cyan", expand=False, padding=(0, 2)))
 
 
+def footer(console: Console) -> None:
+    """Consistent developer credit shown at the end of human-readable output."""
+    _line(console, (f"DorkHit v{__version__} · developed by {__developer_handle__}", "dim"))
+
+
 def _print(console: Console, text: Text) -> None:
     """Single-line output that never wraps into neighbouring lines."""
     console.print(text, no_wrap=True, overflow="ellipsis", crop=True)
@@ -276,6 +281,11 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
             parts.append(f"{cve_summary['not_found_in_nvd']} not found")
         _line(console, ("CVEs: ", "dim"), (_fit(" · ".join(parts), width - 6), ""))
 
+    if stats.get("unique_results", 0) == 0:
+        _line(console, ("No results were returned. Most engines may be blocked or rate-limited from this network; "
+                        "try again later, use --engine auto, add a proxy, or configure Google CSE keys "
+                        "(see 'dorkhit doctor').", "yellow"))
+
     if output_files:
         _line(console, ("Reports: ", "dim"), (_fit(output_files[0].rsplit("/", 1)[0] if "/" in output_files[0] else "", width - 9), "dim"))
         for path in output_files[:4]:
@@ -487,7 +497,7 @@ def render_scans_table(console: Console, scans: list[dict[str, Any]]) -> None:
 
 
 __all__ = [
-    "banner", "render_results", "render_dorks_table", "render_queries_table", "render_health_table",
+    "banner", "footer", "render_results", "render_dorks_table", "render_queries_table", "render_health_table",
     "render_scans_table",
     "render_validation", "print_json", "render_scan_summary", "render_events", "render_cves",
     "render_recon", "validation_summary", "VERDICT_STYLE", "SEVERITY_STYLE",
