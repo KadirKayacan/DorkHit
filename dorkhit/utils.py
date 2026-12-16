@@ -178,7 +178,7 @@ def unwrap_url(url: str) -> str:
                     return candidate
         return ""
 
-    # Startpage / Ecosia / Yandex bazi yonlendirmeleri
+    # Some Startpage / Ecosia / Yandex redirects
     if host.endswith(("startpage.com", "ecosia.org", "yandex.com", "yandex.ru")):
         for key in ("url", "u", "target", "redir"):
             if params.get(key):

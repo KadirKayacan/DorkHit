@@ -1,4 +1,4 @@
-"""DorkHit veri modelleri."""
+"""DorkHit data models."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class SearchResult:
     domain: str = ""
     canonical_url: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
-    # Dogrulama / zenginlestirme alanlari
+    # Verification / enrichment fields
     status_code: int | None = None
     content_type: str = ""
     server: str = ""

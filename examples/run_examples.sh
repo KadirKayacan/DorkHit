@@ -3,35 +3,34 @@
 set -euo pipefail
 DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit}"
 
-# 1) Easiest: ready-made presets
-"$DORKHIT" find webcams --dry-run
-"$DORKHIT" find city-cameras --dry-run
-"$DORKHIT" find leaked-documents --site example.com --dry-run
+# Target scan (default profile: quick)
+"$DORKHIT" scan example.com --dry-run
+"$DORKHIT" scan example.com --profile quick --verify
+"$DORKHIT" scan example.com --profile bugbounty --deep --verify
 
-# 2) Plain-language custom search (verification is ON by default for find)
-"$DORKHIT" find --site example.com --keyword password --filetype pdf --title report --dry-run
-"$DORKHIT" find "index of" --site example.com --contains backup --verify --no-report
+# Multi-target and target list scans
+"$DORKHIT" scan -t example.com -t example.org --workers 4
+"$DORKHIT" scan --target-file recon.json --profile quick
 
-# 3) Classic target scan (default profile: quick)
-"$DORKHIT" scan example.com --profile quick --deep --verify
-"$DORKHIT" scan example.com --profile quick --dry-run
+# Direct dork queries
+"$DORKHIT" search 'site:example.com ext:env'
+"$DORKHIT" search -q 'intitle:"index of" "parent directory"' --deep --verify
+"$DORKHIT" search 'site:example.com ext:log' -e multi --multi-engines duckduckgo,bing,brave
 
-# 4) Multi-engine fan-out with selected engines
-"$DORKHIT" search 'linux kernel' -e multi --multi-engines duckduckgo,brave,mojeek,wiby --no-report
+# Recon and subdomains
+"$DORKHIT" recon example.com --brute
+"$DORKHIT" recon example.com --no-live --sources certspotter,rapiddns,urlscan,subdomaincenter
 
-# 5) Dork builder and generator
-"$DORKHIT" build -t example.com --inurl admin --filetype env,ini --variants 3
-"$DORKHIT" generate -t example.com -k password --ext env,json,sql -o dorks.txt
-
-# 6) Recon and subdomains
-"$DORKHIT" recon example.com --brute --no-shodan -o recon.json
-"$DORKHIT" subdomains example.com --sources subdomaincenter,commoncrawl,certspotter --brute --json
-
-# 7) CVE verification
+# CVE verification
 "$DORKHIT" cve CVE-2024-3400
 "$DORKHIT" cve --scan last
 
-# 8) Reports and history
-"$DORKHIT" report last -f html -o report.html
+# Reports and history
+"$DORKHIT" results
 "$DORKHIT" results last --verdict confirmed --snippets
-"$DORKHIT" engines
+"$DORKHIT" scan --resume last
+"$DORKHIT" report last -f html --open
+
+# Dork catalog and health check
+"$DORKHIT" dorks update
+"$DORKHIT" doctor

@@ -1,9 +1,9 @@
-"""DuckDuckGo motoru: vqd + lite POST akisi (202 anomaly duvarini asar).
+"""DuckDuckGo engine: vqd + lite POST flow (works around the 202 anomaly wall).
 
-Akis:
+Flow:
   1) https://duckduckgo.com/?q=<query>&ia=web  -> cookies + vqd token
-  2) https://lite.duckduckgo.com/lite/ POST {q, vqd, kl} -> temiz HTML sonuclar
-  3) Sonraki sayfalar HTML'deki 'next page' formunun gizli alanlariyla POST edilir.
+  2) https://lite.duckduckgo.com/lite/ POST {q, vqd, kl} -> clean HTML results
+  3) Later pages are POSTed with the hidden fields of the 'next page' form.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ def parse_ddg_next_form(html_text: str) -> dict[str, str]:
             value = inp.get("value") or ""
             if name not in fields:
                 fields[name] = value
-        # Pagination formu mutlaka 's' (offset) alani tasir.
+        # The pagination form always carries an 's' (offset) field.
         if fields.get("s") and fields.get("s") != "0":
             return fields
     return {}
@@ -102,10 +102,10 @@ class DuckDuckGoEngine(BaseEngine):
         self._next_forms: dict[str, dict[str, str]] = {}
         self._vqd: dict[str, str] = {}
         self._lock = threading.Lock()
-        # More cautious delays against the DDG anomaly wall
+        # More cautious delay against the DDG anomaly wall
         self.min_interval = max(2.0, float(config.get("general.delay", 1.5) or 1.0))
 
-    # -- akis ------------------------------------------------------------
+    # -- flow ------------------------------------------------------------
     def _get_vqd(self, query: str) -> str:
         try:
             response = self.http.get(
@@ -132,9 +132,9 @@ class DuckDuckGoEngine(BaseEngine):
         )
 
     def _fresh_flow(self, query: str) -> tuple[str, str, Any]:
-        """Homepage -> vqd -> lite POST. (text, vqd, response) dondurur."""
+        """Homepage -> vqd -> lite POST. Returns (text, vqd, response)."""
         vqd = self._get_vqd(query)
-        time.sleep(1.0 + random.uniform(0, 1.0))
+        time.sleep(0.5 + random.uniform(0, 0.5))
         data = {"q": query, "kl": "us-en"}
         if vqd:
             data["vqd"] = vqd
@@ -165,27 +165,16 @@ class DuckDuckGoEngine(BaseEngine):
                 final_url = str(response.url)
                 vqd = form.get("vqd", "")
             else:
-                status = 0
-                for attempt in range(2):
-                    text, vqd, response = self._fresh_flow(query)
-                    status = response.status_code if response is not None else 0
-                    final_url = str(response.url) if response is not None else final_url
-                    reason = _ddg_block_reason(text, status, final_url)
-                    if not reason:
-                        break
-                    if attempt == 0:
-                        self.http.clear_cookies()
-                        time.sleep(2.5 + random.uniform(0, 1.5))
-                        continue
-                    return self.make_response(query, page, blocked=True, block_reason=reason, started=started, route="lite")
+                text, vqd, response = self._fresh_flow(query)
+                status = response.status_code if response is not None else 0
+                final_url = str(response.url) if response is not None else final_url
 
             reason = _ddg_block_reason(text, status, final_url)
             if reason:
-                # One more fresh-flow attempt (for page > 0)
-                if page > 0:
-                    with self._lock:
-                        self._next_forms.pop(query, None)
-                    return self.make_response(query, page, blocked=True, block_reason=reason, started=started, route="lite")
+                # Retrying immediately after an anomaly wall or captcha only wastes
+                # time and worsens the block; let the engine chain fall back instead.
+                with self._lock:
+                    self._next_forms.pop(query, None)
                 return self.make_response(query, page, blocked=True, block_reason=reason, started=started, route="lite")
 
             parsed = parse_ddg_lite(text)

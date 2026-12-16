@@ -1,4 +1,4 @@
-"""Target recon: subdomains, DNS records, live hosts, technology stack and Shodan InternetDB."""
+"""Target recon: subdomains, DNS records, live hosts, technology stack and TLS certificates."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 from .config import Config
 from .enrich import resolve_ip, verify_url
 from .subdomains import DohResolver, enumerate_subdomains, load_wordlist
-from .utils import beautiful_host, normalize_domain
+from .utils import normalize_domain
 
 
 def _cfg_secret(config: Any, key: str) -> str:
@@ -34,33 +34,6 @@ def _cfg_secret(config: Any, key: str) -> str:
         pass
     import os
     return str(os.environ.get(key.upper() + "_API_KEY", "") or "").strip()
-
-
-def _search_subdomains(config: Config, domain: str, limit: int = 50) -> tuple[list[str], str]:
-    """Collects `*.domain` hosts using search-engine dorks (site:*.domain -site:www...)."""
-    try:
-        from .engines import EngineManager
-        manager = EngineManager(config)
-    except Exception as exc:
-        return [], f"could not start search engine: {type(exc).__name__}: {exc}"[:120]
-    query = f"site:*.{domain} -site:www.{domain} -site:{domain}"
-    try:
-        result = manager.search_chain(query, engine="multi", pages=1, limit=limit, allow_fallback=True)
-        try:
-            manager.save_stats()
-        except Exception:
-            pass
-    except Exception as exc:
-        return [], f"search error: {type(exc).__name__}: {exc}"[:120]
-    hosts: set[str] = set()
-    for item in result.results:
-        candidates = [item.domain, beautiful_host(item.url)]
-        for host in candidates:
-            host = str(host or "").lower().strip(".")
-            if host and host != domain and host.endswith("." + domain):
-                hosts.add(host)
-    note = "" if hosts else "no subdomains found in search results"
-    return sorted(hosts), note
 
 
 def _tls_info(host: str, timeout: float = 5.0) -> dict[str, Any]:
@@ -161,9 +134,8 @@ def run_recon(
     sources: list[str] | None = None,
     resolve_dns: bool = True,
     max_dns_hosts: int = 250,
-    search_subs: bool = False,
 ) -> dict[str, Any]:
-    """Runs passive/active subdomain, DNS, live host and IP enrichment for a domain."""
+    """Runs passive/active subdomain discovery, DNS resolution and live host probing for a domain."""
     started = time.monotonic()
     domain = normalize_domain(domain)
     result: dict[str, Any] = {
@@ -178,7 +150,6 @@ def run_recon(
         "dns": {},
         "wildcard": {"detected": False, "ips": [], "cnames": []},
         "bruteforce": {"enabled": False, "wordlist_size": 0, "checked": 0, "found": 0},
-        "search_subs": {"enabled": False, "found": 0, "note": ""},
         "hosts": [],
         "notes": [],
         "live_count": 0,
@@ -191,17 +162,7 @@ def run_recon(
     api_keys = {
         "virustotal": _cfg_secret(config, "virustotal"),
         "otx": _cfg_secret(config, "otx"),
-        "shodan": _cfg_secret(config, "shodan"),
     }
-    extra_hosts: list[str] | None = None
-    search_info: dict[str, Any] = {"enabled": bool(search_subs), "found": 0, "note": ""}
-    if search_subs:
-        extra_hosts, search_note = _search_subdomains(config, domain)
-        search_info["found"] = len(extra_hosts)
-        search_info["note"] = search_note
-        if search_note:
-            result["notes"].append(search_note)
-
     enumeration = enumerate_subdomains(
         domain,
         sources=sources,
@@ -214,12 +175,10 @@ def run_recon(
         passive_workers=min(8, max(3, workers)),
         max_dns_hosts=max_dns_hosts,
         api_keys=api_keys,
-        extra_hosts=extra_hosts or None,
     )
     for key in ("subdomains", "subdomain_count", "subdomain_source", "subdomain_notes", "subdomain_details",
                 "sources", "dns", "wildcard", "bruteforce"):
         result[key] = enumeration.get(key, result[key])
-    result["search_subs"] = search_info
     if enumeration.get("subdomain_notes"):
         result["notes"].append(enumeration["subdomain_notes"])
     if result["subdomain_count"] == 0:

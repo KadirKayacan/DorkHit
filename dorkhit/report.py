@@ -20,13 +20,6 @@ STATUS_STYLES = {
     "running": "yellow", "done": "green", "completed": "green", "interrupted": "magenta",
     "error": "red", "blocked": "red", "pending": "dim",
 }
-CVE_STATUS_LABEL = {
-    "verified": "NVD: verified",
-    "verified_known_exploited": "NVD: verified, known exploited (KEV)",
-    "not_found": "NVD: NOT FOUND",
-    "unverified": "NVD: unverified",
-    "invalid": "invalid CVE ID",
-}
 
 
 def _iso(ts: float | None) -> str:
@@ -111,8 +104,6 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
         "events": dict(event_counter),
         "blocked_events": int(event_counter.get("blocked", 0)),
         "categories": dict(categories.most_common()),
-        "cves": saved_stats.get("cves") or [],
-        "cve_summary": saved_stats.get("cve_summary") or {},
     }
     if saved_stats.get("elapsed") is not None:
         stats["elapsed"] = saved_stats.get("elapsed")
@@ -138,8 +129,6 @@ def export_json(data: dict[str, Any], path: Path) -> str:
         "queries": data["queries"],
         "results": data["results"],
         "events": data["events"],
-        "cves": data["stats"].get("cves", []),
-        "cve_summary": data["stats"].get("cve_summary", {}),
     }
     return _write(path, json.dumps(payload, ensure_ascii=False, indent=2, default=str))
 
@@ -221,21 +210,6 @@ def export_markdown(data: dict[str, Any], path: Path) -> str:
         lines += ["", "## Validation", ""]
         for key, count in stats["validation"].items():
             lines.append(f"- {key}: {count}")
-    cves = stats.get("cves") or []
-    if cves:
-        lines += ["", "## CVE Verification", "",
-                  "> " + str((stats.get("cve_summary") or {}).get("note") or ""), "",
-                  "| CVE | Verification | CVSS | KEV | EPSS | Context | Mentions |", "|---|---|---|---|---|---|---|"]
-        for entry in cves:
-            verification = entry.get("verification") or {}
-            context = "reference" if entry.get("contexts") == ["reference"] else "mention"
-            lines.append(
-                f"| [{entry.get('id')}]({verification.get('nvd_url') or ''}) | "
-                f"{CVE_STATUS_LABEL.get(str(verification.get('verification')), verification.get('verification'))} | "
-                f"{verification.get('cvss_score') or '-'} {verification.get('severity') or ''} | "
-                f"{'yes' if verification.get('kev') is True else ('no' if verification.get('kev') is False else 'unknown')} | "
-                f"{verification.get('epss') if verification.get('epss') is not None else '-'} | {context} | {entry.get('mention_count', 0)} |"
-            )
     lines += ["", "## Results", "", "| # | Title | URL | Sources | Verdict | HTTP |", "|---|---|---|---|---|---|"]
     for idx, item in enumerate(data["results"], start=1):
         url = str(item.get("url") or "").replace("|", "%7C")
@@ -285,7 +259,7 @@ tr:hover td{background:#131d3f}
 .badge.ok{color:var(--green);border-color:#1f6b4a}.badge.err{color:var(--red);border-color:#7a2f3c}
 .badge.confirmed{color:#062;background:#3ddc97;border-color:#3ddc97;font-weight:700}.badge.probable{color:var(--green);border-color:#1f6b4a}
 .badge.info{color:var(--accent);border-color:#2b4a86}.badge.notconfirmed{color:var(--red);border-color:#7a2f3c}.badge.unverified{color:var(--muted)}
-.cve-verified{color:var(--green)}.cve-kev{color:var(--red);font-weight:700}.cve-notfound{color:var(--yellow)}.note{color:var(--muted);font-size:12px;margin-top:8px}
+.note{color:var(--muted);font-size:12px;margin-top:8px}
 .muted{color:var(--muted)}.small{font-size:12px}.right{text-align:right}
 details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
 footer{color:var(--muted);text-align:center;margin:24px 0 6px;font-size:12px}
@@ -332,8 +306,6 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     unique_engines = sorted(stats.get("engines", {}).keys())
     unique_kinds = sorted({str(r.get("source_kind") or "search") for r in results})
     validation = stats.get("validation") or {}
-    cves = stats.get("cves") or []
-    cve_summary = stats.get("cve_summary") or {}
     refresh = f'<meta http-equiv="refresh" content="{int(live_refresh)}">' if live_refresh else ""
 
     cards = [
@@ -417,31 +389,6 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     if not rows_html:
         rows_html.append('<tr><td colspan="5" class="muted">No results yet.</td></tr>')
 
-    cve_html = ""
-    if cves:
-        cve_rows = []
-        for entry in cves:
-            verification = entry.get("verification") or {}
-            vstatus = str(verification.get("verification") or "unverified")
-            label = CVE_STATUS_LABEL.get(vstatus, vstatus)
-            css = "cve-verified" if vstatus in ("verified", "verified_known_exploited") else ("cve-notfound" if vstatus == "not_found" else "cve-kev")
-            kev = "yes" if verification.get("kev") is True else ("no" if verification.get("kev") is False else "unknown")
-            cvss = f"{verification.get('cvss_score') or '-'} {verification.get('severity') or ''}".strip()
-            epss = f"{float(verification['epss']) * 100:.2f}%" if verification.get("epss") is not None else "-"
-            contexts = entry.get("contexts") or []
-            context_text = "reference (advisory page)" if contexts == ["reference"] else "mention on non-advisory page"
-            cve_rows.append(
-                f'<tr><td><b>{_esc(entry.get("id"))}</b><br><span class="{css}">{_esc(label)}</span></td>'
-                f'<td>{_esc(cvss)}</td><td>{"yes" if kev == "yes" else _esc(kev)}</td><td>{_esc(epss)}</td>'
-                f'<td>{_esc(context_text)}</td><td>{_esc(entry.get("mention_count", 0))}</td>'
-                f'<td>{_esc(truncate(str(verification.get("description") or ""), 220))}</td></tr>'
-            )
-        cve_html = (
-            '<div class="panel"><h2>CVE Verification</h2>'
-            '<table><thead><tr><th>CVE</th><th>CVSS</th><th>KEV</th><th>EPSS</th><th>Context</th><th>Mentions</th><th>Description</th></tr></thead>'
-            f'<tbody>{"".join(cve_rows)}</tbody></table>'
-            f'<div class="note">{_esc(cve_summary.get("note") or "")}</div></div>'
-        )
 
     event_rows = "".join(
         f"<tr><td class='muted small'>{_esc(_iso(e.get('ts'))[:19])}</td><td>{_esc(e.get('engine'))}</td>"
@@ -471,7 +418,6 @@ Target: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))} · st
 <div class="cards">{cards_html}</div>
 <div class="panel"><h2>Sources and Validation</h2><div class="bars">{engine_bars}{validation_bars}</div>
 <div style="height:10px"></div><div class="bars">{top_domains}</div></div>
-{cve_html}
 <div class="panel"><h2>Results</h2>
 <div class="controls"><input id="q" type="search" placeholder="Search title, URL, snippet, domain...">
 <select id="eng"><option value="">All sources</option>{engine_options}</select>
@@ -499,7 +445,7 @@ def export_scan(store, scan_id: int, output_dir: str | Path, formats: list[str] 
     out_dir = Path(output_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
     wanted = [f.strip().lower() for f in (formats or ["html", "json", "csv", "md"]) if f.strip()]
-    if "all" in wanted or "hepsi" in wanted:
+    if "all" in wanted:
         wanted = ["html", "json", "jsonl", "csv", "md", "txt"]
     base = out_dir / f"scan-{scan_id}"
     files: list[str] = []

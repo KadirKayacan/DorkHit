@@ -1,12 +1,11 @@
-"""Google motoru: resmi CSE API + HTTP (gbv=1 / goto baglantilari) + Playwright koprusu.
+"""Google engine: official CSE API + HTTP (gbv=1 / goto links) + Playwright bridge.
 
-In 2026 Google requires JS on an interstitial page and uses /goto redirects, so direct
-HTML kazimayi zorlastirdi. DorkHit uc katman dener:
+In 2026 Google requires JS on an interstitial page and uses /goto redirects, making
+direct HTML scraping unreliable. DorkHit tries three layers:
   1. Programmable Search JSON API (GOOGLE_API_KEY + GOOGLE_CX)  -> most reliable
   2. Playwright (real browser, persistent profile, optional captcha bridge)
   3. Direct HTTP (gbv=1, AdsBot UA, curl_cffi TLS impersonation options)
-If all fail, EngineManager automatically falls back to other engines and archive
-kaynaklarina duser.
+If all fail, EngineManager falls back to other engines and archive sources.
 """
 
 from __future__ import annotations
@@ -302,7 +301,7 @@ class GoogleEngine(BaseEngine):
 
     # -- HTTP ------------------------------------------------------------
     def _cffi_get(self, url: str, params: dict[str, Any], timeout: float):
-        """curl_cffi varsa Chrome TLS parmak iziyle istek atar."""
+        """Sends a request with Chrome TLS fingerprinting when curl_cffi is installed."""
         try:
             from curl_cffi import requests as cffi_requests  # type: ignore
         except Exception:

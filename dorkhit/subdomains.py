@@ -1,17 +1,17 @@
 """Subdomain discovery: multiple passive sources, DoH DNS, brute-force and takeover hints.
 
-Pasif kaynaklar (paralel):
+Passive sources (parallel):
   * certspotter  - Certificate Transparency (JSON API)
   * crtsh        - Certificate Transparency (JSON, fallback)
-  * hackertarget - Host search API (host,ip)
-  * rapiddns     - HTML tablo (host, ip, kayit turu, tarih)
+  * hackertarget - Host search API (host, ip)
+  * rapiddns     - HTML table (host, IP, record type, date)
   * urlscan      - URLScan.io scan results (page.domain / task.domain)
-  * wayback      - Wayback CDX (arsivlenmis hostlar)
+  * wayback      - Wayback CDX (archived hosts)
 
-Aktif katman:
+Active layer:
   * DNS-over-HTTPS (Google + Cloudflare fallback) for A/AAAA/CNAME/MX/NS/TXT
   * Optional wordlist brute-force (with wildcard detection)
-  * CNAME hedeflerine gore takeover adayi ipuclari
+  * Takeover candidate hints based on CNAME targets
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ DEFAULT_SOURCES = [
     "certspotter", "crtsh", "hackertarget", "rapiddns", "urlscan", "wayback",
     "subdomaincenter", "commoncrawl",
 ]
-KEYED_SOURCES = ["virustotal", "otx", "shodan"]
+KEYED_SOURCES = ["virustotal", "otx"]
 ALL_SOURCES = DEFAULT_SOURCES + KEYED_SOURCES
 PASSIVE_SOURCES = list(DEFAULT_SOURCES)
 SOURCE_ALIASES = {
@@ -48,7 +48,6 @@ SOURCE_ALIASES = {
     "commoncrawl": "commoncrawl", "common-crawl": "commoncrawl", "cc": "commoncrawl",
     "vt": "virustotal", "virustotal": "virustotal",
     "alienvault": "otx", "otx": "otx",
-    "shodan": "shodan",
 }
 DOH_ENDPOINTS = ["https://dns.google/resolve", "https://cloudflare-dns.com/dns-query"]
 DNS_TYPE_CODES = {"A": 1, "NS": 2, "CNAME": 5, "MX": 15, "TXT": 16, "AAAA": 28}
@@ -179,7 +178,7 @@ def _in_scope(host: str, domain: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Pasif kaynaklar -> (hits, note); hit = (host, ips, cnames)
+# Passive sources -> (hits, note); hit = (host, ips, cnames)
 # ---------------------------------------------------------------------------
 def _hits_from_names(names: list[str], domain: str) -> list[tuple[str, list[str], list[str]]]:
     hits: list[tuple[str, list[str], list[str]]] = []
@@ -519,47 +518,6 @@ def src_otx(domain: str, timeout: float, api_key: str = "") -> tuple[list[tuple[
     return hits, "" if hits else "no results"
 
 
-def src_shodan(domain: str, timeout: float, api_key: str = "") -> tuple[list[tuple[str, list[str], list[str]]], str]:
-    if not api_key:
-        return [], "API key not configured"
-    response = _get(f"https://api.shodan.io/dns/domain/{domain}", params={"key": api_key}, timeout=timeout,
-                    headers={"Accept": "application/json"})
-    if response is None:
-        return [], "network error"
-    if response.status_code in (401, 403):
-        return [], f"HTTP {response.status_code} (key)"
-    if response.status_code == 429:
-        return [], "HTTP 429 (rate limited)"
-    if response.status_code != 200:
-        return [], f"HTTP {response.status_code}"
-    try:
-        payload = response.json()
-    except ValueError:
-        return [], "invalid JSON"
-    records: dict[str, dict[str, set[str]]] = {}
-    for sub in payload.get("subdomains") or []:
-        raw = str(sub)
-        host = _clean_host(raw if "." in raw else f"{raw}.{domain}")
-        if host and _in_scope(host, domain):
-            records.setdefault(host, {"ips": set(), "cnames": set()})
-    for row in payload.get("data") or []:
-        if not isinstance(row, dict):
-            continue
-        sub = str(row.get("subdomain") or "")
-        host = _clean_host(sub if "." in sub else (f"{sub}.{domain}" if sub else ""))
-        if not host or not _in_scope(host, domain):
-            continue
-        bucket = records.setdefault(host, {"ips": set(), "cnames": set()})
-        value = str(row.get("value") or "")
-        rtype = str(row.get("type") or "").upper()
-        if rtype == "A" and _valid_ip(value):
-            bucket["ips"].add(value)
-        elif rtype == "CNAME" and value:
-            bucket["cnames"].add(value.lower().rstrip("."))
-    hits = [(h, sorted(v["ips"]), sorted(v["cnames"])) for h, v in records.items()]
-    return hits, "" if hits else "no results"
-
-
 _SOURCE_FUNCS = {
     "certspotter": src_certspotter,
     "crtsh": src_crtsh,
@@ -574,13 +532,12 @@ _SOURCE_FUNCS = {
 _KEYED_FUNCS = {
     "virustotal": src_virustotal,
     "otx": src_otx,
-    "shodan": src_shodan,
 }
 SOURCE_NAMES = sorted(set(DEFAULT_SOURCES) | set(KEYED_SOURCES))
 
 
 # ---------------------------------------------------------------------------
-# DNS-over-HTTPS cozumleyici
+# DNS-over-HTTPS resolver
 # ---------------------------------------------------------------------------
 class DohResolver:
     """Thread-safe cached DNS resolver over Google and Cloudflare DoH endpoints."""
@@ -749,12 +706,12 @@ def takeover_hint(cnames: list[str]) -> tuple[bool, str]:
     return False, ""
 
 
-def dns_bruteforce_available() -> bool:  # pragma: no cover - basit yardimci
+def dns_bruteforce_available() -> bool:  # pragma: no cover - simple helper
     return bool(_get("https://dns.google/resolve", params={"name": "example.com", "type": "A"}, timeout=4))
 
 
 # ---------------------------------------------------------------------------
-# Orkestrasyon
+# Orchestration
 # ---------------------------------------------------------------------------
 def _extract_dns_hosts(dns_info: dict[str, list[str]], domain: str) -> list[str]:
     """Extracts in-scope hosts from NS/MX/CNAME/TXT records (SPF include, a, mx, redirect)."""
@@ -788,14 +745,12 @@ def enumerate_subdomains(
     resolve_workers: int = 12,
     max_dns_hosts: int = 250,
     api_keys: dict[str, str] | None = None,
-    extra_hosts: list[str] | None = None,
 ) -> dict[str, Any]:
     """Collects subdomains using passive sources, DoH and optional brute-force.
 
     The returned dict is used directly by `recon.run_recon`:
       subdomains, subdomain_count, subdomain_details, dns, wildcard, bruteforce, sources...
-    `api_keys`: keys for keyed sources such as virustotal/otx/shodan, e.g. {"virustotal": "..."}.
-    `extra_hosts`: externally supplied hosts (e.g. from search results) -> "search" source.
+    `api_keys`: keys for keyed sources such as virustotal/otx, e.g. {"virustotal": "..."}.
     """
     started = time.monotonic()
     domain = normalize_domain(domain)
@@ -819,7 +774,7 @@ def enumerate_subdomains(
             if canonical not in requested:
                 requested.append(canonical)
 
-    if "all" in raw_list or "hepsi" in raw_list:
+    if "all" in raw_list:
         for name in DEFAULT_SOURCES + KEYED_SOURCES:
             add_source(name)
     elif raw_list:
@@ -831,7 +786,7 @@ def enumerate_subdomains(
     else:
         for name in DEFAULT_SOURCES:
             add_source(name)
-        # Anahtari tanimli olan anahtarli kaynaklar otomatik devreye girer.
+        # Keyed sources with a configured API key are enabled automatically.
         for name in KEYED_SOURCES:
             if api_keys.get(name):
                 add_source(name)
@@ -856,7 +811,7 @@ def enumerate_subdomains(
                     if cleaned:
                         bucket["cnames"].add(cleaned)
 
-    # 1) Pasif kaynaklar paralel (toplam gecikmeyi sinirli tut)
+    # 1) Passive sources in parallel (bounds total latency)
     passive_timeout = min(max(timeout, 6.0), 12.0)
     runnable: list[str] = []
     for source in requested:
@@ -891,19 +846,7 @@ def enumerate_subdomains(
                     "note": note,
                 }
 
-    # 1b) External extra hosts (e.g. from search-engine results)
-    if extra_hosts:
-        extra_hits = []
-        for raw in extra_hosts:
-            host = _clean_host(str(raw))
-            if host and _in_scope(host, domain):
-                extra_hits.append((host, [], []))
-        if extra_hits:
-            merge(extra_hits, "search")
-        source_status["search"] = {"count": len(extra_hits), "status": "ok" if extra_hits else "empty",
-                                   "note": "" if extra_hits else "no new hosts from search results"}
-
-    # 2) DoH cozumleyici + apex kayitlari
+    # 2) DoH resolver + apex records
     active_resolver = resolver or DohResolver(timeout=min(max(timeout, 3.0), 8.0))
     dns_info: dict[str, list[str]] = {}
     wildcard = {"detected": False, "ips": [], "cnames": []}
@@ -927,7 +870,7 @@ def enumerate_subdomains(
                                         "status": "ok" if dns_hosts else "empty",
                                         "note": "" if dns_hosts else "no additional hosts in DNS records"}
 
-    # 3) Brute-force (istege bagli)
+    # 3) Brute-force (optional)
     brute_info = {"enabled": bool(brute), "wordlist_size": 0, "checked": 0, "found": 0}
     if brute:
         try:
@@ -973,7 +916,7 @@ def enumerate_subdomains(
                         for cname in info.get("cnames") or []:
                             bucket["cnames"].add(cname)
 
-    # 5) Detay listesi + takeover ipuclari
+    # 5) Detail list + takeover hints
     details: list[dict[str, Any]] = []
     for host in hostnames:
         bucket = records[host]
@@ -1015,7 +958,7 @@ __all__ = [
     "TAKEOVER_FINGERPRINTS", "enumerate_subdomains", "detect_wildcard", "brute_force_subdomains",
     "load_wordlist", "takeover_hint", "get_subdomains", "src_certspotter", "src_crtsh", "src_hackertarget",
     "src_rapiddns", "src_urlscan", "src_wayback", "src_subdomain_center", "src_commoncrawl",
-    "src_virustotal", "src_otx", "src_shodan",
+    "src_virustotal", "src_otx",
 ]
 
 

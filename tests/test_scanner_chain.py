@@ -67,7 +67,7 @@ class EngineChainTests(unittest.TestCase):
         self.assertIn(("duckduckgo", "blocked"), kinds)
         self.assertIn(("duckduckgo", "fallback"), kinds)
         self.assertEqual(len(ddg.calls), 1)
-        # Ikinci sorguda cooldown nedeniyle DDG tekrar denenmemeli
+        # On the second query DDG must be skipped because of the cooldown
         result2 = self.manager.search_chain("site:example.com login", engine="duckduckgo", pages=1)
         self.assertEqual(len(ddg.calls), 1)
         self.assertTrue(any("cooldown" in e.message for e in result2.events))
@@ -128,18 +128,22 @@ class EngineChainTests(unittest.TestCase):
         chain = self.manager.resolve_chain("google", fallback=True)
         self.assertEqual(chain[0], "google")
         self.assertEqual(len(chain), len(ENGINE_CLASSES))
-        for name in ("duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo", "startpage", "ecosia", "yandex", "qwant", "wiby"):
+        for name in ("duckduckgo", "bing", "brave", "searx", "mojeek", "yahoo"):
             self.assertIn(name, chain)
         auto = self.manager.resolve_chain("auto", fallback=True)
-        self.assertEqual(auto[0], "duckduckgo")  # without Google keys, fast engines come first
-        self.assertIn("google", auto)
-        self.assertEqual(auto[-1], "google")
-        # multi mode returns the configured engine list
-        self.cfg.set("general.multi_engines", ["brave", "qwant", "wiby", "bilinmeyen"])
-        self.assertEqual(self.manager.resolve_chain("multi", fallback=True), ["brave", "qwant", "wiby"])
-        self.assertEqual(self.manager.resolve_chain("hepsi", fallback=False), ["brave", "qwant", "wiby"])
+        self.assertEqual(auto[0], "duckduckgo")  # without Google keys, Google is skipped in auto mode
+        self.assertNotIn("google", auto)
+        self.assertEqual(len(auto), len(ENGINE_CLASSES) - 1)
+        forced = self.manager.resolve_chain("duckduckgo", fallback=True)
+        self.assertEqual(forced[0], "duckduckgo")
+        self.assertNotIn("google", forced)  # not ready: skip unless explicitly requested
+        self.assertEqual(self.manager.resolve_chain("google", fallback=True)[0], "google")
+        self.assertEqual(self.manager.resolve_chain("quality", fallback=False), ["duckduckgo"])
+        self.cfg.set("general.multi_engines", ["brave", "yahoo", "mojeek", "unknown"])
+        self.assertEqual(self.manager.resolve_chain("multi", fallback=True), ["brave", "yahoo", "mojeek"])
+        self.assertEqual(self.manager.resolve_chain("all", fallback=False), ["brave", "yahoo", "mojeek"])
         self.cfg.set("general.multi_engines", [])
-        self.assertGreaterEqual(len(self.manager.resolve_chain("multi")), 12)
+        self.assertEqual(len(self.manager.resolve_chain("multi")), len(ENGINE_CLASSES))
 
     def test_multi_mode_combines_results(self):
         self.cfg.set("general.multi_engines", ["duckduckgo", "bing", "brave"])
@@ -248,7 +252,7 @@ class ScannerTests(unittest.TestCase):
             "auto_report": False,
         }
         items = [
-            QueryItem(query="site:example.com ext:env", category="Sirlar", severity="critical"),
+            QueryItem(query="site:example.com ext:env", category="Secrets", severity="critical"),
             QueryItem(query="site:example.com ext:sql", category="Backups"),
         ]
         summary = scanner.run(items, options=opts, kind="target", target="example.com", profile="full")
@@ -270,7 +274,7 @@ class ScannerTests(unittest.TestCase):
 
     def test_smart_relaxation_and_deep_sources(self):
         secret_result = SearchResult(url="https://example.com/config/.env", title=".env", snippet="DB_PASSWORD=1", engine="duckduckgo")
-        deep_result = SearchResult(url="https://example.com/old/backup.zip", title="", snippet="Wayback arsivi", engine="wayback",
+        deep_result = SearchResult(url="https://example.com/old/backup.zip", title="", snippet="Wayback archive", engine="wayback",
                                    is_archive=True, archive_url="https://web.archive.org/web/2020/https://example.com/old/backup.zip",
                                    metadata={"source_kind": "archive"})
         manager = FakeManager({"site:example.com secret": [secret_result]}, {"site:example.com backup": [deep_result]})
@@ -323,7 +327,7 @@ class ScannerTests(unittest.TestCase):
         scanner = self._scanner(FakeManager({}))
         items, info = scanner.build_target_queries("example.com", "quick", {"source": "builtin"})
         self.assertGreater(len(items), 5)
-        # Site kapsamli dork'lar site:/inurl: ile baslar; bazi global dork'lar baska site: icerebilir
+        # Site-scoped dorks start with site:/inurl:; some global dorks may contain another site:
         scoped = [i for i in items if i.query.startswith(("site:example.com", "inurl:example.com"))]
         self.assertGreaterEqual(len(scoped), 10)
         self.assertTrue(all("example" in item.query for item in items))

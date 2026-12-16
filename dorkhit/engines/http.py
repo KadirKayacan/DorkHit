@@ -74,8 +74,8 @@ def open_in_browser(url: str) -> bool:
 def manual_captcha_bridge(url: str, engine_name: str = "engine", timeout: float = 180.0) -> bool:
     """Gives the user time to solve a captcha in an interactive terminal.
 
-    Tarayiciyi acmayi dener, ardindan Enter bekler. Terminal etkilesimli degilse
-    hemen False dondurur; boylece otomasyon askida kalmaz.
+    Tries to open a browser and waits for Enter. Non-interactive terminals return
+    False immediately so automation never hangs.
     """
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
@@ -148,7 +148,7 @@ class HttpClient:
     def clear_cookies(self) -> None:
         self._session().cookies.clear()
 
-    # -- istek -----------------------------------------------------------
+    # -- requests --------------------------------------------------------
     def request(
         self,
         method: str,
@@ -192,17 +192,18 @@ class HttpClient:
                     continue
                 raise NetworkError(f"{type(exc).__name__}: {exc}") from exc
 
-            if response.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
-                # On 429, wait and retry with a different UA/proxy
+            if response.status_code == 429:
+                # Rate limited: return immediately so the engine manager can cool
+                # this engine down and move on instead of hammering it with retries.
+                return response
+            if response.status_code in (500, 502, 503, 504) and attempt < attempts - 1:
                 wait = float(response.headers.get("Retry-After") or 0)
                 if not wait or wait > 15:
                     wait = 1.5 * (attempt + 1)
                 time.sleep(wait + random.uniform(0, 0.8))
-                if response.status_code == 429:
-                    self.rotate_ua()
                 continue
             return response
-        raise NetworkError(str(last_exc or "istek basarisiz"))
+        raise NetworkError(str(last_exc or "request failed"))
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
         return self.request("GET", url, **kwargs)

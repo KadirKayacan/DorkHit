@@ -33,7 +33,7 @@ def parse_bing_rss(xml_text: str) -> list[dict[str, str]]:
 def _bing_unwrap(url: str) -> str:
     resolved = unwrap_url(url)
     if resolved and "bing.com/ck/a" in resolved:
-        # unwrap_url cozemediyse ham linki at
+        # Drop the raw link if unwrap_url could not resolve it
         return ""
     return resolved
 

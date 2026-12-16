@@ -1,120 +1,74 @@
 # DorkHit Architecture
 
-DorkHit v1.4.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
+Version 1.5.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
-This document explains how a query flows through DorkHit and how to extend it.
-
-## 1. Flow overview
+## 1. Flow
 
 ```
-CLI / TUI (cli.py, tui.py)
-  │  find (presets + plain filters) | search | scan | sitescan
-  │  QueryItem list + RunOptions
+CLI (cli.py)
+  scan / search / recon / cve / results / report / dorks / config / doctor
+        │
+        ▼
+Scanner (scanner.py) ── ThreadPoolExecutor ── single-line progress
+  ├── EngineManager.search_chain()   engines/__init__.py
+  │     auto  : ordered fallback (DuckDuckGo → Bing → Brave → SearXNG → Mojeek → Yahoo; Google only when ready)
+  │     multi : configured engines in parallel, merged by canonical URL
+  ├── relevance.filter_relevant()    site/filetype/keyword constraints per engine
+  ├── EngineManager.deep_search()    Wayback, Common Crawl, URLScan, grep.app, GitHub (parallel)
+  ├── archive fallback               Wayback + URLScan when engines return nothing for a target query
+  ├── --smart relaxation             query.relax_variants()
+  ├── verify_result_rows()           enrich.py + validate.py
   ▼
-Scanner (scanner.py) ── ThreadPoolExecutor ── progress lines / resume
-  ├── EngineManager.search_chain()         (engines/__init__.py)
-  │     ├── quality mode : rank by reliability, top-N parallel tiers
-  │     ├── multi mode   : all configured engines in parallel, merge
-  │     └── auto/engine  : sequential fallback chain
-  ├── smart relaxation (query.relax_variants)
-  ├── deep sources (engines/indexes.py + EngineManager.deep_search)
-  ├── verify_result_rows (enrich.py + validate.py)
-  ├── enrich_scan_cves (cve.py -> NVD / CISA KEV / EPSS)
-  ▼
-Storage (storage.py, SQLite) → reports (report.py) → console (ui.py)
+Storage (SQLite) → reports (report.py) → console (ui.py)
 ```
 
 ## 2. Modules
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Argparse command tree (find, recipes, search, scan, sitescan, build, generate, dorks, recon, subdomains, cve, report, results, scans, engines, config, sites, doctor, web, tui). Builds context (`Ctx`: cfg + console) and routes clean output. |
-| `tui.py` | Minimal 6-item English menu: quick search (presets or plain filters), target scan, recon, CVE lookup, history & reports, settings & status. |
-| `ui.py` | Clean single-line-safe Rich Text renderers: banner (with developer credit), scan summary, numbered result blocks with verdict badges, CVE panel, recon view, history table. |
-| `config.py` | Defaults + `~/.dorkhit/config.toml` + environment variables. New keys: `nvd_api_key`, `virustotal_api_key`, `otx_api_key`; general defaults: `engine="quality"`, `quality_top_n=4`. |
-| `query.py` | Operator tokenizer/validator (`validate_query` returns English issues), `extract_query_info`, scoping (`apply_scope`, placeholder preservation for bare `www.` targets), `apply_exclusions`, `expand_sites`, `relax_variants`, `generate_dorks`, `build_query`, `operator_variants`. |
-| `recipes.py` | 14 presets (`webcams`, `city-cameras`, `exposed-secrets`, `leaked-documents`, `backup-files`, `admin-logins`, `directory-listings`, `config-files`, `databases`, `wordpress`, `iot-devices`, `cloud-buckets`, `source-code-leaks`, `login-pages`) with scope modes `auto`, `global`, `target`. `build_recipe_queries()` fills placeholders, scopes `auto` queries to the target, skips inapplicable items, validates and deduplicates. |
-| `relevance.py` | Drops results violating `site:`, `-site:`, `filetype/ext` or keyword constraints. An engine returning only noise is treated as blocked (poisoned results) and put on cooldown. |
-| `scanner.py` | Query building (catalog, search, exclusions), parallel execution, progress lines capped to terminal width, `--smart`, `--deep`, verification, CVE enrichment, report export, interrupt/resume, JSONL streaming. Default options include `cve_check=False` (opt-in). |
-| `storage.py` | SQLite schema: `scans`, `queries`, `results` (unique per scan + canonical URL, metadata JSON merges `seen_in`), `events`. Thread-safe with `RLock`, WAL mode. |
-| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint (`detect_tech`), security-header presence, `assess_exposure`, optional Wayback availability. `verify_result_rows` runs in parallel and stores verification JSON. |
-| `validate.py` | Evidence-based exposure classifier: `detect_kind` from URL patterns and `assess_exposure` with signatures for `.env`, Git config/HEAD, SQL dumps, private keys, AWS/Google/service-account credentials, JWT/tokens in config, source maps, phpinfo, directory listings, camera streams/interfaces, API docs, actuator, login pages, soft-404/block detection. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. Secret values are never included in evidence. |
-| `cve.py` | `extract_cves`, `normalize_cve`, `is_reference_result` / `classify_context` (advisory/reference vs mention), `verify_cve` (NVD API 2.0 + CISA KEV + FIRST EPSS, 7-day cache, 24h KEV cache), `verify_cves`, `build_cve_report` (context per result, summary counts, disclaimer), `enrich_scan_cves`. |
-| `subdomains.py` | Passive sources (keyless: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl; keyed: VirusTotal, OTX, Shodan DNS), DNS-derived hosts, external `extra_hosts` (`search`), DoH resolver, wildcard-aware brute-force, takeover fingerprints, `enumerate_subdomains`. |
-| `recon.py` | Orchestrates enumeration, optional `--search-subs` (multi-engine query `site:*.domain -site:www.domain -site:domain`), live HTTP probing (`_probe`), technology detection, TLS certificate summary (`_tls_info`), multi-domain handling. No vulnerability lists are attached to resolved IPs (shared hosting/CDN IPs would be misleading). |
-| `report.py` | `build_report_data` (stats merge saved CVEs and validation counts), exports JSON/JSONL/CSV/TXT/Markdown and a self-contained HTML report with filters, verdict badges, CVE table and developer credit. |
-| `web.py` | Live dashboard (`ThreadingHTTPServer`), routes `/`, `/api/results`, `/api/stats`. |
-| `engines/` | 12 engine implementations + `EngineManager`. `EngineManager` manages lazy engine creation, reliability statistics (`cache/engine_stats.json`), cooldowns, quality scoring/ranking multi-tier search, multi fan-out merging, deep source calls with source cooldowns, and health checks. |
-| `dorks/` | `builtin.py` (377 English dorks, 23 categories), `catalog.py` (built-in + custom files + GHDB cache/update), `sites.py` (site categories, CSV import, SiteDorks download). |
+| `cli.py` | Nine focused commands. Builds context (`cfg`, `console`), clean output, developer footer on human-readable outputs. No interactive menu. |
+| `ui.py` | Single-line-safe Rich renderers: banner (developer credit), footer, scan summary (with blocked-engine/zero-result explanation), numbered result blocks with validation badges, CVE panel, recon view, history table. |
+| `config.py` | Defaults + `~/.dorkhit/config.toml` + env vars. `engine="auto"` default; keys: Google CSE, GitHub, VirusTotal, OTX, NVD. |
+| `query.py` | Tokenizer/validator (English issues), query info extraction, scoping with placeholder substitution (bare `www.` targets preserved), exclusions, progressive relaxation. |
+| `relevance.py` | Rejects results violating site/negative-site/filetype/keyword constraints; engines returning only noise are treated as blocked and cooled down. |
+| `scanner.py` | Query building (catalog, exclusions, target files from recon JSON), parallel execution, engine cooldown-aware chain, archive fallback, `--deep`, `--smart`, verification, report export, interrupt/resume, JSONL streaming. |
+| `storage.py` | SQLite WAL schema: scans, queries, results (unique per scan + canonical URL, metadata merges `seen_in`), events. |
+| `enrich.py` | `verify_url`: read-only GET (first 64 KB), status/title/server/content-type, tech fingerprint, security header presence, `assess_exposure`, optional Wayback availability. |
+| `validate.py` | Conservative exposure classifier. Strong signatures first (private key, cloud credentials, Git config, `.env`, WordPress config, SQL dump, service-account JSON, directory listing, phpinfo, camera streams/interfaces, source maps, API docs), then block/soft-404 checks. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. Secret values are never stored in evidence. |
+| `cve.py` | Explicit CVE verification: NVD API 2.0 + CISA KEV + FIRST EPSS, context classification (`reference` advisory page vs `mention` on another page), 7-day CVE cache, 24h KEV cache, polite NVD spacing. Not attached automatically to scan reports. |
+| `subdomains.py` | Passive sources: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center, Common Crawl; keyed: VirusTotal, OTX. DNS-derived hosts from NS/MX/CNAME/TXT. `DohResolver` (Google + Cloudflare, cached), wildcard-aware brute-force, takeover fingerprints. |
+| `recon.py` | Enumeration + live HTTP probing + tech detection + TLS certificate summary (`_tls_info`). No Shodan InternetDB vulnerability lists: shared CDN IPs would produce false attribution. |
+| `report.py` | Report data and exports: JSON, JSONL, CSV (verdict, evidence), TXT, Markdown, self-contained HTML with filters and developer credit. |
+| `engines/` | Seven engines (Google with CSE/Playwright/HTTP layers, DuckDuckGo vqd+lite, Bing RSS/HTML, Brave, SearXNG discovery, Mojeek, Yahoo) + `EngineManager` + deep index sources (`indexes.py`) + HTTP client (`http.py`). |
+| `dorks/` | 377 built-in dorks in 23 categories (English titles), catalog with profiles, custom files, GHDB cache/update. |
 
-## 3. Engine manager details
+## 3. Engine manager
 
-- **Thread safety**: `HttpClient` sessions are `threading.local`; `RateLimiter` locks per key; `EngineManager` protects engine creation, cooldowns and stats with locks; `_run_engine` is pure (returns a `_EngineRun`) so it can run in parallel for `multi` and `quality`.
-- **Cooldowns**: blocked reasons `captcha`, `rate_limited`, `anomaly_wall`, `challenge`, `forbidden`, `anti_bot`, or irrelevant-only results put an engine on cooldown (`engine_cooldown`, default 180 s). Deep sources use a separate cooldown (`deep_cooldown`, default 300 s) for 5xx/timeouts/rate limits.
-- **Quality scoring**: `quality_scores()` uses priors (`ENGINE_PRIORS`, Google prior lowered when no CSE keys/Playwright), then for engines with history: success rate, reliability, average time factor and active-cooldown penalty (−40). `quality_ranking()` sorts by score. `quality` search runs `quality_top_n` engines in parallel per tier and continues to lower tiers only while no results were found.
-- **Result merging**: canonical URLs (tracking parameters removed, redirects resolved) are merged; `metadata.seen_in` records every engine; longer snippets fill shorter ones.
+- `resolve_chain("auto")`: ordered fallback; Google is included only when `google_ready()` (CSE keys or Playwright) because direct Google HTML is behind a JS wall. `-e google` forces it.
+- `resolve_chain("multi")`: engines from `general.multi_engines` (default all 7) run in parallel; results merge by canonical URL with `seen_in` metadata.
+- Cooldowns: `captcha`, `rate_limited`, `anomaly_wall`, `challenge`, `forbidden`, `anti_bot` or irrelevant-only responses cool an engine down (`engine_cooldown`, default 180 s). Deep sources have a separate cooldown (`deep_cooldown`).
+- `_run_engine` is pure (returns `_EngineRun`) so it runs safely in pool threads.
 
-## 4. Validation verdict flow
+## 4. Archive fallback
 
-`verify_url` → `assess_exposure(url, headers, body, content_type, title, status)`:
+For target-scoped queries whose search-engine chain returned nothing, `Scanner._process_query` calls `deep_search(query, target=domain, sources=["wayback", "urlscan"])` (configurable, disabled with `--no-archive-fallback`). Results are passed through `filter_relevant`. URLScan queries are only issued when the dork contains URL-level filters (`filetype/ext` or `inurl` terms); otherwise the API would return unrelated pages for the domain. `--deep` runs archive/index sources for every target query regardless of engine results.
 
-1. Strong content signatures first (private key, cloud credentials, Git config, `.env` assignments, WordPress DB constants, SQL dump, service-account JSON, source map, directory listing, phpinfo, auth config, actuator, API docs, server status, `.DS_Store`).
-2. Camera stream/image or camera interface markers.
-3. Login form detection (`informational`).
-4. Token-like values in config/script (`probable`).
-5. Block/soft-404 checks (`not_confirmed`).
-6. Fallback: expected-file types without matching signature → `not_confirmed`; otherwise `informational`/`probable`.
+## 5. Validation verdicts
 
-Stored under `result.metadata.verification` along with `tech`, `headers`, `security_headers`, `cves`, `status_code`, `page_title`.
+1. Strong signatures are checked before soft-404 heuristics.
+2. Block/challenge/error pages → `not_confirmed`.
+3. Expected sensitive file type with HTTP 200 but no matching signature → `not_confirmed` (custom 404 possible).
+4. Login forms → `informational`; camera interfaces/log/config files with partial evidence → `probable`; fallback accessible page → `informational`.
+5. Stored in `result.metadata.verification` with tech, headers, security headers, status, title and validation evidence.
 
-## 5. CVE verification flow
+## 6. Adding an engine
 
-`enrich_scan_cves(store, scan_id, config)` → `build_cve_report(rows, config)`:
+Subclass `BaseEngine`, implement `search(query, page, limit) -> EngineResponse` with `self.http`, `detect_block_reason` and `self.make_response`/`make_result`. Register in `ENGINE_CLASSES`, `AUTO_ORDER` and `ENGINE_ALIASES` in `engines/__init__.py`; add parser tests.
 
-- Extract CVE IDs only from URL/title/snippet/page title (never from page bodies); build mention list with context `reference` (domain in advisory/reference list) or `mention` (any other page).
-- Verify up to 20 unique CVEs (most mentioned first) via `verify_cve`: NVD API 2.0 (polite spacing: 6.2 s without `NVD_API_KEY`, 1.1 s with key; skipped only on first call), CISA KEV feed (24h cache), FIRST EPSS. Results cached 7 days in `cache/cve_cache.json`.
-- Verification labels: `verified`, `verified_known_exploited`, `not_found`, `unverified`, `invalid`. Network errors never become `not_found`.
-- Summary includes counts and the note that a CVE mention is not proof the site is vulnerable. Stored in `scan.stats_json` so reports include it.
+## 7. Known limits
 
-## 6. Adding an engine or preset
-
-Add an engine:
-
-```python
-class MyEngine(BaseEngine):
-    name = "myengine"
-    display_name = "My Engine"
-
-    def search(self, query, page=0, limit=10, **kwargs):
-        started = time.monotonic()
-        try:
-            response = self.http.get("https://search.example/", params={"q": query, "page": page + 1},
-                                     min_interval=1.5, rate_key="myengine")
-        except NetworkError as exc:
-            return self.make_response(query, page, error=f"My Engine network error: {exc}", started=started)
-        reason = detect_block_reason(response.text, str(response.url), response.status_code)
-        if reason:
-            return self.make_response(query, page, blocked=True, block_reason=reason, started=started)
-        parsed = parse_my_engine_html(response.text)
-        results = [self.make_result(u, t, s, query=query, page=page) for u, t, s in parsed[:limit]]
-        return self.make_response(query, page, results=results, started=started)
-```
-
-Register it in `ENGINE_CLASSES`, `AUTO_ORDER`, `ENGINE_ALIASES` and `ENGINE_PRIORS` in `engines/__init__.py`; add a pure parser function and fixtures/tests.
-
-Add a preset: append an entry to `RECIPES` in `recipes.py` with items created by `_q(title, query, mode, severity)` where `mode` is `auto`, `global` or `target`. All queries must pass `validate_query`.
-
-## 7. Configuration precedence
-
-1. CLI flags (`--engine`, `--pages`, `--workers`, `--proxy`, `-H`, `--quality-top`, `--multi-engines`, ...)
-2. Environment variables (`GOOGLE_API_KEY`, `GOOGLE_CX`, `GITHUB_TOKEN`, `SHODAN_API_KEY`, `VIRUSTOTAL_API_KEY`, `OTX_API_KEY`, `NVD_API_KEY`, `DORKHIT_*`)
-3. `~/.dorkhit/config.toml`
-4. `DEFAULTS` in `config.py`
-
-## 8. Known limits
-
-- Google direct scraping is blocked by JS walls/captchas on most data-center IPs; use CSE keys or Playwright for full Google coverage. Quality mode combines the remaining engines and `--deep` adds archives.
-- Public SearXNG instances are frequently behind anti-bot walls; self-hosted instances via `searx.hosts` are recommended.
-- Wayback/Common Crawl/crt.sh can return transient 5xx errors; these are reported per source and never abort a recon or scan.
-- Validation is conservative and based on the first 64 KB; a `probable` result still needs manual review. A `confirmed` verdict proves the exposure signature exists, not that data is sensitive or that exploitation is possible.
-- CVE verification proves an ID exists in NVD and its exploitation status signals; it does not prove a scanned site is running the vulnerable software.
+- Google direct scraping is blocked by JS walls on most data-center IPs; use CSE keys or Playwright for Google.
+- Search engines may rate-limit/block an IP after bursts; cooldowns and archive fallback keep scans useful, and the summary clearly reports blocked engines.
+- Wayback/Common Crawl/crt.sh can return transient 5xx errors; they are reported per source and never abort a scan or recon.
+- Validation is based on the first 64 KB and is conservative; a `probable` finding needs manual review, and `confirmed` proves the exposure signature exists, not exploitability.
+- CVE verification proves an ID exists in NVD and its exploitation signals; it does not prove a scanned site runs vulnerable software.

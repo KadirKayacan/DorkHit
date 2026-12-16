@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from dorkhit.config import load_config
-from dorkhit.dorks import DorkCatalog, get_sites, load_dork_file, load_sites_file
+from dorkhit.dorks import DorkCatalog, load_dork_file
 from dorkhit.query import validate_query
 
 
@@ -25,7 +25,7 @@ class CatalogTests(unittest.TestCase):
         profiles = catalog.profiles()
         self.assertIn("quick", profiles)
         self.assertIn("bugbounty", profiles)
-        self.assertGreaterEqual(profiles["quick"], 15)
+        self.assertGreaterEqual(profiles["quick"], 10)
         quick = catalog.search(profile="quick", source="builtin")
         self.assertTrue(all("quick" in d.profiles for d in quick))
         creds = catalog.search(profile="creds", source="builtin")
@@ -86,15 +86,6 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(catalog2.stats()["ghdb"], 1)
         # full profili GHDB'yi icermemeli
         self.assertNotIn("ghdb", [d.source for d in catalog2.search(profile="full", source="all")])
-
-    def test_sites(self):
-        self.assertIn("pastebin.com", get_sites(["paste"]))
-        self.assertGreater(len(get_sites()), 100)
-        self.assertEqual(get_sites(["bilinmeyen"]), [])
-        path = Path(self.tmp.name) / "sites.csv"
-        path.write_text("example.com,test\nfoo.org,other\n# yorum\nbar.net\n", encoding="utf-8")
-        rows = load_sites_file(path)
-        self.assertEqual(rows, [("example.com", "test"), ("foo.org", "other"), ("bar.net", "custom")])
 
 
 if __name__ == "__main__":

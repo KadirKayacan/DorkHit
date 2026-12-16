@@ -68,7 +68,7 @@ class DohResolverTests(unittest.TestCase):
             self.assertEqual(records["MX"], ["10 mail.example.com."])
             self.assertEqual(records["NS"], ["ns1.example.com", "ns2.example.com"])
             self.assertEqual(records["TXT"], ["v=spf1 -all"])
-            # Onbellek: ayni sorgu tekrar aga cikmamali
+            # Cache: the same query must not hit the network again
             before = len(calls)
             resolver.resolve_host("www.example.com")
             self.assertEqual(len(calls), before)
@@ -151,7 +151,7 @@ class SubdomainHelpersTests(unittest.TestCase):
                                  "wild.example.com", "www.example.com"])
         self.assertNotIn("example.com", hosts)
         details = {d["host"]: d for d in result["subdomain_details"]}
-        # DNS kayitlarindan (NS) turetilen host
+        # Host derived from DNS records (NS)
         self.assertEqual(details["ns1.example.com"]["sources"], ["dns-records"])
         self.assertEqual(result["sources"]["dns-records"]["status"], "ok")
         self.assertIn("certspotter", details["www.example.com"]["sources"])
@@ -258,16 +258,6 @@ class SubdomainHelpersTests(unittest.TestCase):
         self.assertEqual(hits[0][1], ["1.2.3.4"])
         self.assertEqual(hits[0][2], ["mx.example.net"])
 
-        shodan_payload = {"subdomains": ["www", "api", "www"], "data": [
-            {"subdomain": "api", "type": "A", "value": "9.9.9.9"},
-            {"subdomain": "cdn", "type": "CNAME", "value": "cdn.example.net"},
-        ]}
-        with mock.patch.object(subs, "_get", return_value=Resp(shodan_payload)):
-            hits, note = subs.src_shodan("example.com", 5, "test-key")
-        by_host = {h: (ips, cnames) for h, ips, cnames in hits}
-        self.assertEqual(sorted(by_host), ["api.example.com", "cdn.example.com", "www.example.com"])
-        self.assertEqual(by_host["api.example.com"][0], ["9.9.9.9"])
-        self.assertEqual(by_host["cdn.example.com"][1], ["cdn.example.net"])
 
     def test_enumerate_keyed_source_skip_and_all(self):
         resolver = FakeResolver(apex={"A": ["1.1.1.1"]})
@@ -283,15 +273,6 @@ class SubdomainHelpersTests(unittest.TestCase):
             self.assertIn("vt.example.com", res2["subdomains"])
             self.assertEqual(res2["sources"]["virustotal"]["status"], "ok")
 
-    def test_enumerate_extra_hosts_search_source(self):
-        resolver = FakeResolver(apex={"A": ["1.1.1.1"]})
-        with mock.patch.dict(subs._SOURCE_FUNCS, {}, clear=True):
-            res = subs.enumerate_subdomains("example.com", sources=["certspotter"], resolver=resolver, resolve_dns=True,
-                                            extra_hosts=["search.example.com", "out.other.org", "www.example.com"])
-        self.assertEqual(sorted(res["subdomains"]), ["search.example.com", "www.example.com"])
-        details = {d["host"]: d for d in res["subdomain_details"]}
-        self.assertEqual(details["search.example.com"]["sources"], ["search"])
-        self.assertEqual(res["sources"]["search"]["count"], 2)
 
     def test_wildcard_bruteforce_filters_fake(self):
         resolver = FakeResolver(mapping={"real.example.com": {"ips": ["5.5.5.5"], "cnames": []},
@@ -324,36 +305,6 @@ class ReconTests(unittest.TestCase):
         self.assertEqual(data["dns"]["A"], ["1.2.3.4"])
         self.assertEqual(data["subdomain_count"], 1)
 
-    def test_run_recon_search_subs_passes_extra_hosts_and_keys(self):
-        enum = {
-            "domain": "example.com", "subdomains": ["search.example.com"], "subdomain_count": 1,
-            "subdomain_details": [{"host": "search.example.com", "sources": ["search"], "ips": [],
-                                   "cnames": [], "takeover_candidate": False, "takeover_service": ""}],
-            "subdomain_source": "search", "subdomain_notes": "", "sources": {"search": {"count": 1, "status": "ok", "note": ""}},
-            "dns": {}, "wildcard": {"detected": False, "ips": [], "cnames": []},
-            "bruteforce": {"enabled": False, "wordlist_size": 0, "checked": 0, "found": 0},
-        }
-        captured = {}
-
-        def fake_enum(domain, **kwargs):
-            captured.update(kwargs)
-            return enum
-
-        class Cfg:
-            def get(self, key, default=None):
-                return default
-            def secret(self, key):
-                return {"keys.virustotal_api_key": "vt-key", "keys.otx_api_key": "", "keys.shodan_api_key": "sh-key"}.get(key, "")
-
-        with mock.patch("dorkhit.recon._search_subdomains", return_value=(["search.example.com"], "")) as mock_search, \
-             mock.patch("dorkhit.recon.enumerate_subdomains", side_effect=fake_enum):
-            data = run_recon(Cfg(), "example.com", live=False, search_subs=True)
-        mock_search.assert_called_once()
-        self.assertEqual(captured.get("extra_hosts"), ["search.example.com"])
-        self.assertEqual(captured.get("api_keys"), {"virustotal": "vt-key", "otx": "", "shodan": "sh-key"})
-        self.assertTrue(data["search_subs"]["enabled"])
-        self.assertEqual(data["search_subs"]["found"], 1)
-        self.assertEqual(data["subdomains"], ["search.example.com"])
 
     def test_run_recon_live_probes_hosts_and_tech(self):
         enum = {

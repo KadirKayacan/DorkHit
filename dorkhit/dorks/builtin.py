@@ -105,7 +105,7 @@ D("Slack and webhook tokens", '"xoxb-" | "xoxp-" | "hooks.slack.com/services/"',
 D("GitHub tokens and keys", '"ghp_" | "github_pat_" | "gho_"', CAT, "global", ("secret", "token", "github"), "critical", profiles=("creds",))
 D("Stripe and payment keys", '"sk_live_" | "rk_live_" | "pk_live_"', CAT, "global", ("secret", "payment"), "critical", profiles=("creds",))
 D("Twilio, SendGrid and Mailgun keys", '"SG." intext:"sendgrid" | "AC" intext:"twilio" | "key-" intext:"mailgun"', CAT, "global", ("secret", "api"), "high")
-D("WP-Cron and WordPress configuration", 'inurl:wp-config.php | inurl:wp-config.bak | inurl:wp-config.txt | inurl:wp-config.php~', CAT, "inurl", ("config", "wordpress", "secret"), "high", quick=True)
+D("WP-Cron and WordPress configuration", 'inurl:wp-config.php | inurl:wp-config.bak | inurl:wp-config.txt | inurl:wp-config.php~', CAT, "inurl", ("config", "wordpress", "secret"), "high")
 D("Container and orchestration secret files", 'inurl:.docker/config.json | inurl:docker-compose.yml | inurl:docker-compose.yaml | inurl:kubeconfig | inurl:.kube/config', CAT, "site", ("config", "docker", "secret"), "high")
 D("PHP info and settings files", 'inurl:php.ini | inurl:phpinfo.php | ext:ini intext:display_errors', CAT, "site", ("config", "php"), "medium")
 D("Possible password and secret files", 'inurl:passwd.txt | inurl:password.txt | inurl:secrets.txt | inurl:credentials.txt | inurl:secret.txt | inurl:htpasswd', CAT, "inurl", ("secret", "creds"), "high")
@@ -139,7 +139,7 @@ D("FTP credentials", 'intext:"ftp://" intext:"@" | intext:"ftp_user" | intext:"f
 # 5) Databases & Logs
 # ---------------------------------------------------------------------------
 CAT = "Databases & Logs"
-D("Log files", "ext:log", CAT, "site", ("logs",), "medium", quick=True)
+D("Log files", "ext:log", CAT, "site", ("logs",), "medium")
 D("Access and error logs", 'inurl:access.log | inurl:error.log | inurl:debug.log | inurl:app.log | inurl:server.log', CAT, "inurl", ("logs",), "high")
 D("Log file contents", '"PHP Warning" | "PHP Fatal error" | "Stack trace" | "Traceback (most recent call last)" ext:log', CAT, "site", ("logs", "errors"), "medium")
 D("SQL error messages", 'intext:"sql syntax near" | intext:"syntax error has occurred" | intext:"incorrect syntax near" | intext:"unexpected end of SQL command" | intext:"Warning: mysql_connect()" | intext:"Warning: mysql_query()" | intext:"Warning: pg_connect()"', CAT, "site", ("errors", "sqli"), "high", quick=True)
@@ -148,7 +148,7 @@ D("PostgreSQL and MSSQL errors", 'intext:"PostgreSQL query failed" | intext:"pg_
 D("Oracle error messages", 'intext:"ORA-00933" | intext:"ORA-01756" | intext:"ORA-00921" | intext:"ORA-06512"', CAT, "site", ("errors", "sqli"), "medium")
 D("phpMyAdmin installations", 'inurl:phpmyadmin | intitle:phpMyAdmin | inurl:pma | inurl:mysqladmin', CAT, "inurl", ("database", "admin"), "medium")
 D("Adminer and management interfaces", 'inurl:adminer.php | intitle:Adminer | inurl:adminer | intitle:"phpPgAdmin" | intitle:"phpMyAdmin"', CAT, "inurl", ("database", "admin"), "medium")
-D("phpinfo and environment info", 'ext:php intitle:phpinfo "published by the PHP Group"', CAT, "site", ("info", "php"), "medium", quick=True)
+D("phpinfo and environment info", 'ext:php intitle:phpinfo "published by the PHP Group"', CAT, "site", ("info", "php"), "medium")
 D("File upload directories", 'intitle:"index of" inurl:upload | intitle:"index of" inurl:uploads | intitle:"index of" inurl:files', CAT, "inurl", ("listing",), "medium")
 D("Web server status pages", 'intitle:"Apache Status" | intitle:"Apache2 Ubuntu Default Page" | intitle:"Welcome to nginx" | intitle:"IIS Windows Server"', CAT, "site", ("info", "server"), "low")
 D("Server status and statistics", 'inurl:server-status | inurl:server-info | intitle:"Apache Server Status" | inurl:nginx_status', CAT, "site", ("info", "server"), "medium")
@@ -236,7 +236,7 @@ D("VoIP and phone systems", 'intitle:"Grandstream" | intitle:"Yealink" | intitle
 # 10) Cloud & Storage
 # ---------------------------------------------------------------------------
 CAT = "Cloud & Storage"
-D("Amazon S3 buckets (by target name)", 'site:s3.amazonaws.com "{name}" | site:*.s3.amazonaws.com "{domain}" | site:s3.amazonaws.com "{domain}"', CAT, "global", ("cloud", "aws", "bucket"), "high", quick=True)
+D("Amazon S3 buckets (by target name)", 'site:s3.amazonaws.com "{name}" | site:*.s3.amazonaws.com "{domain}" | site:s3.amazonaws.com "{domain}"', CAT, "global", ("cloud", "aws", "bucket"), "high")
 D("Amazon S3 open bucket listing", 'intitle:"index of" "s3.amazonaws.com" | inurl:s3.amazonaws.com inurl:index', CAT, "global", ("cloud", "aws", "listing"), "medium", profiles=("exposed",))
 D("Google Cloud Storage buckets", 'site:storage.googleapis.com "{name}" | site:storage.googleapis.com "{domain}"', CAT, "global", ("cloud", "gcp", "bucket"), "high")
 D("Google Cloud Storage listing", 'intitle:"index of" "storage.googleapis.com" | inurl:storage.googleapis.com inurl:xml', CAT, "global", ("cloud", "gcp", "listing"), "medium", profiles=("exposed",))
@@ -276,7 +276,7 @@ D("Message queue and cache panels", 'intitle:"Celery" | intitle:"Flower" | inurl
 # 12) Source Code & Leaks
 # ---------------------------------------------------------------------------
 CAT = "Source Code & Leaks"
-D("Target code on GitHub", 'site:github.com "{domain}" | site:github.com "{name}"', CAT, "global", ("source", "github", "osint"), "medium", quick=True)
+D("Target code on GitHub", 'site:github.com "{domain}" | site:github.com "{name}"', CAT, "global", ("source", "github", "osint"), "medium")
 D("GitLab and Bitbucket code", 'site:gitlab.com "{domain}" | site:bitbucket.org "{domain}" | site:github.com "{domain}" password', CAT, "global", ("source", "osint"), "medium")
 D("Target on paste sites", 'site:pastebin.com "{domain}" | site:paste.ee "{domain}" | site:justpaste.it "{domain}" | site:rentry.co "{domain}" | site:controlc.com "{domain}"', CAT, "global", ("source", "osint", "paste"), "medium")
 D("Target on code sharing sites", 'site:ideone.com "{domain}" | site:codepen.io "{domain}" | site:jsfiddle.net "{domain}" | site:replit.com "{domain}" | site:gist.github.com "{domain}"', CAT, "global", ("source", "osint"), "medium")
@@ -339,7 +339,7 @@ D("FortiGate, Citrix and VPN traces", 'intitle:"FortiGate" | intitle:"Citrix Gat
 D("Open directory and file listing (web)", 'intitle:"index of" inurl:admin | intitle:"index of" inurl:backup | intitle:"index of" inurl:config', CAT, "inurl", ("bugbounty", "listing"), "medium")
 D("GraphQL introspection and API", 'inurl:graphql?query= | inurl:graphiql | inurl:playground | intext:"GraphQL"', CAT, "site", ("bugbounty", "api"), "low")
 D("Mobile and manifest files", 'inurl:assetlinks.json | inurl:apple-app-site-association | inurl:.well-known | inurl:manifest.json', CAT, "site", ("bugbounty",), "low")
-D("Critical configuration leaks", 'ext:env | ext:ini | ext:conf | ext:cfg | ext:yml | ext:yaml | ext:json inurl:config', CAT, "site", ("bugbounty", "config"), "high", quick=True)
+D("Critical configuration leaks", 'ext:env | ext:ini | ext:conf | ext:cfg | ext:yml | ext:yaml | ext:json inurl:config', CAT, "site", ("bugbounty", "config"), "high")
 D("Source maps and hidden keys", 'inurl:main.js | inurl:app.js | inurl:bundle.js intext:"apiKey" | intext:"secret"', CAT, "site", ("bugbounty", "api", "secret"), "low")
 D("Open metrics and monitoring endpoints", 'inurl:metrics | inurl:healthz | inurl:actuator/health | inurl:debug/vars | inurl:status', CAT, "site", ("bugbounty", "devops"), "low")
 
@@ -364,7 +364,7 @@ D("Target mobile app and API keys", '"{domain}" ("google-services.json" | "Googl
 CAT = "Modern Web & JS Leaks"
 D("API keys in JS bundles", 'intext:"apiKey" | intext:"api_key" | intext:"API_KEY" | intext:"clientSecret" ext:js -site:github.com', CAT, "site", ("secret", "js", "api"), "high", quick=True)
 D("Secrets in JS bundles", 'intext:"secret" | intext:"token" | intext:"password" inurl:main.js | inurl:app.js | inurl:bundle.js', CAT, "site", ("secret", "js"), "high")
-D("Source maps (.map)", "ext:map inurl:static/js | inurl:assets/js | inurl:dist | inurl:js", CAT, "site", ("js", "source"), "medium", quick=True)
+D("Source maps (.map)", "ext:map inurl:static/js | inurl:assets/js | inurl:dist | inurl:js", CAT, "site", ("js", "source"), "medium")
 D("Next.js data and environment traces", 'intext:"__NEXT_DATA__" | intext:"NEXT_PUBLIC_" | inurl:_next/static', CAT, "site", ("js", "nextjs"), "medium")
 D("Vite and React environment variables", 'intext:"VITE_" | intext:"REACT_APP_" | intext:"import.meta.env" ext:js', CAT, "site", ("js", "config"), "medium")
 D("Angular and Vue configuration traces", 'intext:"ng-version" | intext:"window.__INITIAL_STATE__" | intext:"__NUXT__" | inurl:runtime.js', CAT, "site", ("js",), "low")
@@ -383,7 +383,7 @@ D("Service worker and push keys", 'inurl:service-worker.js | inurl:sw.js | intex
 # 17) Identity & Tokens (JWT/OAuth)
 # ---------------------------------------------------------------------------
 CAT = "Identity & Tokens (JWT/OAuth)"
-D("JWT token examples", 'intext:"eyJhbGciOi" | intext:"eyJ0eXAiOiJKV1Qi" | intext:"jsonwebtoken"', CAT, "site", ("creds", "jwt"), "high", quick=True)
+D("JWT token examples", 'intext:"eyJhbGciOi" | intext:"eyJ0eXAiOiJKV1Qi" | intext:"jsonwebtoken"', CAT, "site", ("creds", "jwt"), "high")
 D("Bearer and Authorization headers", 'intext:"Authorization: Bearer " | intext:"Bearer eyJ" | intext:"access_token" intext:"refresh_token"', CAT, "site", ("creds", "token"), "high")
 D("OAuth client secret files", 'intext:"client_secret" | intext:"CLIENT_SECRET" | intext:"oauth_client_secret"', CAT, "site", ("creds", "oauth"), "high")
 D("OAuth callback and authorize URLs", 'inurl:oauth/authorize | inurl:oauth2/callback | inurl:redirect_uri= | inurl:response_type=code', CAT, "site", ("oauth", "api"), "low")
@@ -439,7 +439,7 @@ D("Vercel, Netlify and Heroku configuration", 'inurl:.vercel/project.json | inur
 # 20) Mobile & API Surface
 # ---------------------------------------------------------------------------
 CAT = "Mobile & API Surface"
-D("Google services files (mobile)", "inurl:google-services.json | inurl:GoogleService-Info.plist | intext:\"gcm_defaultSenderId\" | intext:\"GOOGLE_APP_ID\"", CAT, "site", ("mobile", "secret", "config"), "high", quick=True)
+D("Google services files (mobile)", "inurl:google-services.json | inurl:GoogleService-Info.plist | intext:\"gcm_defaultSenderId\" | intext:\"GOOGLE_APP_ID\"", CAT, "site", ("mobile", "secret", "config"), "high")
 D("Mobile application packages", "ext:apk | ext:ipa | ext:aab | ext:xapk | ext:mobileprovision | ext:keystore", CAT, "site", ("mobile",), "medium")
 D("Mobile build and configuration traces", 'inurl:AndroidManifest.xml | inurl:build.gradle | inurl:Info.plist | inurl:strings.xml inurl:values', CAT, "site", ("mobile", "source"), "low")
 D("Universal links and app verification", 'inurl:.well-known/assetlinks.json | inurl:apple-app-site-association | intext:"applinks" intext:"apps"', CAT, "site", ("mobile", "config"), "low")

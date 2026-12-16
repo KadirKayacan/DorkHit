@@ -56,7 +56,7 @@ class YahooEngine(BaseEngine):
             response = self.http.get(
                 "https://search.yahoo.com/search", params=params,
                 headers={"Accept-Language": "en-US,en;q=0.9"},
-                timeout=self.http.timeout, retries=1, min_interval=max(1.5, self.http.delay), rate_key="yahoo",
+                timeout=self.http.timeout, retries=0, min_interval=max(1.5, self.http.delay), rate_key="yahoo",
             )
         except NetworkError as exc:
             return self.make_response(query, page, error=f"Yahoo network error: {exc}", started=started, route="html")

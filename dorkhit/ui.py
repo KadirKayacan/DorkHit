@@ -270,21 +270,10 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
         top = " · ".join(f"{name} {count}" for name, count in list(engines.items())[:8])
         _line(console, ("Sources: ", "dim"), (_fit(top, width - 9), ""))
 
-    cve_summary = stats.get("cve_summary") or {}
-    if cve_summary.get("unique_cves"):
-        parts = [f"{cve_summary['unique_cves']} unique"]
-        if cve_summary.get("verified_in_nvd"):
-            parts.append(f"{cve_summary['verified_in_nvd']} in NVD")
-        if cve_summary.get("known_exploited"):
-            parts.append(f"{cve_summary['known_exploited']} known exploited")
-        if cve_summary.get("not_found_in_nvd"):
-            parts.append(f"{cve_summary['not_found_in_nvd']} not found")
-        _line(console, ("CVEs: ", "dim"), (_fit(" · ".join(parts), width - 6), ""))
-
     if stats.get("unique_results", 0) == 0:
-        _line(console, ("No results were returned. Most engines may be blocked or rate-limited from this network; "
-                        "try again later, use --engine auto, add a proxy, or configure Google CSE keys "
-                        "(see 'dorkhit doctor').", "yellow"))
+        _line(console, ("No results. Search engines appear blocked or rate-limited and archive fallback found no "
+                        "matching URLs. Try again later, add a proxy, or configure Google CSE keys (see 'dorkhit doctor').",
+                        "yellow"))
 
     if output_files:
         _line(console, ("Reports: ", "dim"), (_fit(output_files[0].rsplit("/", 1)[0] if "/" in output_files[0] else "", width - 9), "dim"))

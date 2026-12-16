@@ -1,12 +1,10 @@
 """Non-search deep sources: archives, scan indexes and code search.
 
-These sources go beyond what Google shows:
+These sources go beyond what search engines show:
   * Wayback Machine CDX  -> removed/changed older URLs and snapshots
-  * Common Crawl Index   -> devasa bagimsiz web arsivi
+  * Common Crawl Index   -> independent web archive
   * URLScan.io           -> real browser scans (filtered by filename/extension)
   * grep.app / GitHub    -> code and configuration leaks
-  * certspotter / crt.sh -> alt alan adi kesfi (recon)
-  * Shodan InternetDB    -> IP zenginlestirme (ucretsiz, anahtarsiz)
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ from ..config import Config
 from ..htmlutil import strip_tags
 from ..models import SearchResult
 from ..query import QueryInfo, extract_query_info
-from ..utils import beautiful_host, normalize_domain, random_ua, root_domain
+from ..utils import beautiful_host, normalize_domain
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -65,11 +63,11 @@ def _get(url: str, *, params: dict[str, Any] | None = None, headers: dict[str, s
                 time.sleep(1.5 * (attempt + 1))
                 continue
             raise
-    raise last_exc or requests.RequestException("istek basarisiz")
+    raise last_exc or requests.RequestException("request failed")
 
 
 # ---------------------------------------------------------------------------
-# Filtre yardimcilari
+# Filter helpers
 # ---------------------------------------------------------------------------
 def _domain_from_query(info: QueryInfo, target: str | None = None) -> str:
     if target:
@@ -138,7 +136,7 @@ def parse_wayback_cdx(text: str) -> list[dict[str, str]]:
     return out
 
 
-def wayback_search(query: str, target: str | None = None, limit: int = 100, timeout: float = 18.0,
+def wayback_search(query: str, target: str | None = None, limit: int = 100, timeout: float = 8.0,
                    config: Config | None = None) -> SourceResponse:
     started = time.monotonic()
     info = extract_query_info(query)
@@ -181,7 +179,7 @@ def wayback_search(query: str, target: str | None = None, limit: int = 100, time
         results.append(SearchResult(
             url=original,
             title="",
-            snippet=_snippet(["Wayback arsivi", date_text, mime]),
+            snippet=_snippet(["Wayback archive", date_text, mime]),
             engine="wayback",
             query=query,
             archive_url=f"https://web.archive.org/web/{ts}/{original}" if ts else "",
@@ -237,14 +235,14 @@ def commoncrawl_search(query: str, target: str | None = None, limit: int = 100, 
     if not domain:
         return SourceResponse(source="commoncrawl", note="no target domain", elapsed=time.monotonic() - started)
     if config is None:
-        return SourceResponse(source="commoncrawl", error="yapilandirma gerekli", elapsed=time.monotonic() - started)
+        return SourceResponse(source="commoncrawl", error="configuration required", elapsed=time.monotonic() - started)
     collections = load_cc_collections(config)
     if not collections:
-        return SourceResponse(source="commoncrawl", error="Common Crawl koleksiyon listesi alinamadi",
+        return SourceResponse(source="commoncrawl", error="Common Crawl collection list unavailable",
                               elapsed=time.monotonic() - started)
     local_regex = _url_regex(info)
     local_pattern = re.compile(local_regex, re.I) if local_regex else None
-    # CC indeksinde uzak regex filtresi wildcard sorgularinda 504'e yol aciyor;
+    # Remote regex filters on the CC index cause 504s on wildcard queries;
     # fetch a broader page and filter locally.
     fetch_limit = min(400, max(int(limit) * 3, 30)) if local_pattern is not None else int(limit)
     all_results: list[SearchResult] = []
@@ -330,12 +328,12 @@ def build_urlscan_query(query: str, target: str | None = None) -> tuple[str, str
     if not domain:
         return "", ""
     # page.domain: returns only scans whose main page is the target domain;
-    # 'domain:' alt kaynaklari da eslestirip alakasiz sonuclar uretebiliyor.
+    # 'domain:' also matches subresources and can return unrelated pages.
     clauses = [f"page.domain:{domain}"]
     if info.filetypes:
         exts = " OR ".join(f"filename:.{re.escape(ext)}" for ext in info.filetypes[:10])
         clauses.append(f"({exts})")
-    # URL'de gecmesi muhtemel yol anahtar kelimeleri (inurl terimleri)
+    # Path keywords likely to appear in the URL (inurl terms)
     url_terms: list[str] = []
     for term in info.inurl_terms:
         cleaned = re.sub(r"[^A-Za-z0-9_./-]+", "", term or "").strip("/")
@@ -344,6 +342,9 @@ def build_urlscan_query(query: str, target: str | None = None) -> tuple[str, str
     if url_terms:
         parts = " OR ".join(f'filename:"{t}"' for t in url_terms[:4])
         clauses.append(f"({parts})")
+    # Without any URL-level filter URLScan would return unrelated pages for the domain.
+    if len(clauses) == 1:
+        return "", domain
     return " AND ".join(clauses), domain
 
 
@@ -385,15 +386,17 @@ def parse_urlscan(data: dict[str, Any], query: str = "") -> list[SearchResult]:
 def urlscan_search(query: str, target: str | None = None, limit: int = 100, timeout: float = 25.0) -> SourceResponse:
     started = time.monotonic()
     q, domain = build_urlscan_query(query, target)
-    if not q:
+    if not domain:
         return SourceResponse(source="urlscan", note="no target domain", elapsed=time.monotonic() - started)
+    if not q:
+        return SourceResponse(source="urlscan", note="no URL-level filters for a URLScan query", elapsed=time.monotonic() - started)
     try:
         response = _get("https://urlscan.io/api/v1/search/", params={"q": q, "size": max(1, min(limit, 100))},
                         timeout=timeout, retries=1)
     except requests.RequestException as exc:
         return SourceResponse(source="urlscan", error=f"URLScan network error: {exc}", elapsed=time.monotonic() - started)
     if response.status_code == 429:
-        return SourceResponse(source="urlscan", blocked=True, error="URLScan hiz siniri (HTTP 429)", elapsed=time.monotonic() - started)
+        return SourceResponse(source="urlscan", blocked=True, error="URLScan rate limited (HTTP 429)", elapsed=time.monotonic() - started)
     if response.status_code != 200:
         return SourceResponse(source="urlscan", error=f"URLScan HTTP {response.status_code}", elapsed=time.monotonic() - started)
     try:
@@ -499,62 +502,5 @@ def github_code_search(term: str, token: str, limit: int = 30, timeout: float = 
 
 
 # ---------------------------------------------------------------------------
-# Alt alan adi kesfi (recon)
+# Subdomain discovery (recon)
 # ---------------------------------------------------------------------------
-def get_subdomains(domain: str, timeout: float = 15.0) -> tuple[list[str], str, str]:
-    """Collects subdomains via certspotter (primary) and crt.sh (fallback)."""
-    domain = normalize_domain(domain)
-    if not domain:
-        return [], "", "invalid domain"
-    notes: list[str] = []
-    names: set[str] = set()
-    source = ""
-
-    try:
-        response = _get(
-            "https://api.certspotter.com/v1/issuances",
-            params={"domain": domain, "include_subdomains": "true", "expand": "dns_names"},
-            timeout=timeout, retries=1,
-        )
-        if response.status_code == 200:
-            for entry in response.json():
-                for name in entry.get("dns_names") or []:
-                    cleaned = str(name).lower().strip().lstrip("*.").strip(".")
-                    if cleaned == domain or cleaned.endswith("." + domain):
-                        names.add(cleaned)
-            if names:
-                source = "certspotter"
-        else:
-            notes.append(f"certspotter HTTP {response.status_code}")
-    except Exception as exc:
-        notes.append(f"certspotter: {exc}")
-
-    if not names:
-        try:
-            response = _get("https://crt.sh/", params={"q": f"%.{domain}", "output": "json", "exclude": "expired"},
-                            timeout=max(timeout, 25.0), retries=0)
-            if response.status_code == 200:
-                for entry in response.json():
-                    for key in ("name_value", "common_name"):
-                        for line in str(entry.get(key) or "").splitlines():
-                            cleaned = line.lower().strip().lstrip("*.").strip(".")
-                            if cleaned == domain or cleaned.endswith("." + domain):
-                                names.add(cleaned)
-                if names:
-                    source = "crt.sh"
-            else:
-                notes.append(f"crt.sh HTTP {response.status_code}")
-        except Exception as exc:
-            notes.append(f"crt.sh: {exc}")
-
-    return sorted(names), source, "; ".join(notes)
-
-
-def shodan_internetdb(ip: str, timeout: float = 10.0) -> dict[str, Any] | None:
-    try:
-        response = _get(f"https://internetdb.shodan.io/{ip}", timeout=timeout, retries=0)
-        if response.status_code == 200:
-            return response.json()
-    except Exception:
-        return None
-    return None

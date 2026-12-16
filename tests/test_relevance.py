@@ -12,7 +12,7 @@ def R(url, title="", snippet="", **meta):
 class RelevanceTests(unittest.TestCase):
     def test_no_constraints_keeps_all(self):
         results = [R("https://a.com/1"), R("https://b.com/2")]
-        # Yalnizca stopword'lerden olusan ifade -> keyword kisiti yok, hepsi kalir
+        # Phrase made only of stopwords -> no keyword constraint, all results remain
         self.assertEqual(len(filter_relevant(results, 'intitle:"index of"')), 2)
 
     def test_plain_keyword_filter(self):

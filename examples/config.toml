@@ -2,38 +2,36 @@
 # Copy to ~/.dorkhit/config.toml or run: dorkhit --config ./examples/config.toml ...
 
 [general]
-engine = "quality"          # quality | auto | multi | google | duckduckgo | ...
-quality_top_n = 4           # engines queried in parallel in the first quality tier
+engine = "auto"            # auto | multi | google | duckduckgo | bing | brave | searx | mojeek | yahoo
 pages = 1
-delay = 1.5
-timeout = 15
-workers = 3
-proxy = ""
-deep = false
+delay = 1.5                # minimum delay between requests (seconds)
+timeout = 15               # HTTP timeout (seconds)
+workers = 3                # parallel queries
+proxy = ""                 # proxy URL or comma-separated pool (round-robin)
+deep = false               # run Wayback / Common Crawl / URLScan for every query
 deep_sources = ["wayback", "commoncrawl", "urlscan"]
 deep_limit = 100
-verify = false
-smart = false
-captcha_bridge = false
-google_playwright = false
+verify = false             # HTTP-fetch results and attach validation verdicts
+smart = false              # relax queries when too few results are found
+captcha_bridge = false     # interactive browser helper for captcha walls (Google)
+google_playwright = false  # use Playwright for Google (needs playwright package)
 google_headless = true
-google_use_cse = true
+google_use_cse = true      # use Google CSE keys when configured
 google_adsbot = false
 google_curl_cffi = false
 google_tld = "com"
 searx_auto_discover = true
 searx_max_instances = 8
-auto_report = true
-engine_cooldown = 180
-deep_cooldown = 300
+auto_report = true         # write HTML/JSON/CSV/MD reports automatically
+engine_cooldown = 180      # seconds to skip a blocked engine
+deep_cooldown = 300        # seconds to skip a failing archive source
 multi_workers = 6
-multi_engines = ["google", "duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo", "startpage", "ecosia", "yandex", "qwant", "wiby"]
+multi_engines = ["google", "duckduckgo", "bing", "brave", "searx", "mojeek", "yahoo"]
 
 [keys]
 google_api_key = ""        # Google Programmable Search API key (free tier)
 google_cx = ""             # Programmable Search Engine ID (cx)
-github_token = ""          # GitHub code search
-shodan_api_key = ""        # Shodan DNS subdomain source (InternetDB is keyless)
+github_token = ""          # GitHub code search (deep source)
 virustotal_api_key = ""    # VirusTotal subdomain source
 otx_api_key = ""           # AlienVault OTX passive DNS source
 nvd_api_key = ""           # Higher NVD rate limit for CVE verification

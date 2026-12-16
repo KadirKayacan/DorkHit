@@ -1,4 +1,4 @@
-"""Scan orchestrator: query building, parallel execution, deep sources, smart relax, verify, CVE enrichment, reports."""
+"""Scan orchestrator: query building, parallel execution, archive fallback, verification and reports."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from typing import Any
 from rich.console import Console
 
 from .config import Config
-from .cve import enrich_scan_cves
 from .dorks.catalog import DorkCatalog
 from .engines import ChainEvent, EngineManager
 from .models import QueryItem, ScanSummary, SearchResult
@@ -22,13 +21,14 @@ from .query import (
     apply_exclusions, apply_scope, extract_query_info, normalize_query_text, relax_variants,
     scope_query_items, validate_query,
 )
+from .relevance import filter_relevant
 from .report import build_report_data, export_scan
 from .storage import Storage
-from .ui import footer, render_cves, render_events, render_results, render_scan_summary
+from .ui import footer, render_events, render_results, render_scan_summary
 from .utils import canonicalize_url, is_search_engine_url, normalize_domain, root_domain, truncate
 
 DEFAULT_RUN_OPTIONS: dict[str, Any] = {
-    "engine": "quality",
+    "engine": "auto",
     "pages": 1,
     "workers": 3,
     "limit_per_query": 0,
@@ -50,7 +50,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "label": "",
     "auto_report": True,
     "exclude_domains": [],
-    "cve_check": False,
+    "archive_fallback": True,
 }
 
 
@@ -184,10 +184,13 @@ class Scanner:
     ) -> ScanSummary:
         opts = dict(DEFAULT_RUN_OPTIONS)
         opts.update(options or {})
-        opts["engine"] = opts.get("engine") or "quality"
+        opts["engine"] = str(opts.get("engine") or "auto").strip().lower()
         opts["workers"] = max(1, int(opts.get("workers") or 1))
         opts["pages"] = max(1, int(opts.get("pages") or 1))
         opts["deep_limit"] = max(1, int(opts.get("deep_limit") or 100))
+        resolve_chain = getattr(self.manager, "resolve_chain", None)
+        if callable(resolve_chain):
+            resolve_chain(opts["engine"])  # fail fast on an invalid engine name
         target = normalize_domain(target) if target else ""
         opts["target"] = target
         started = time.monotonic()
@@ -275,15 +278,6 @@ class Scanner:
                     interrupted = True
                     self._notify("Verification interrupted.", "yellow")
 
-        # CVE verification (no network calls when there are no CVE IDs)
-        cve_data: dict[str, Any] = {"summary": {"unique_cves": 0}, "cves": []}
-        if opts.get("cve_check", True) and not interrupted:
-            try:
-                cve_data = enrich_scan_cves(self.store, scan_id, self.config)
-            except Exception as exc:
-                self.store.add_event(scan_id, None, "cve", "error", f"CVE verification failed: {exc}")
-                cve_data = {"summary": {"unique_cves": 0, "error": str(exc)}, "cves": []}
-
         final_status = "interrupted" if interrupted else "done"
         try:
             data = build_report_data(self.store, scan_id)
@@ -293,8 +287,6 @@ class Scanner:
         queries_state = self.store.get_query_counts(scan_id)
         stats["elapsed"] = round(elapsed, 2)
         stats["query_status"] = queries_state
-        stats["cves"] = cve_data.get("cves") or []
-        stats["cve_summary"] = cve_data.get("summary") or {}
         total_queries = sum(queries_state.values())
         done_queries = sum(v for k, v in queries_state.items() if k in ("done", "blocked", "error", "skipped"))
         results_total = len(self.store.get_results(scan_id))
@@ -321,13 +313,6 @@ class Scanner:
             except Exception:
                 pass
             self._stream_handle = None
-
-        save_stats = getattr(self.manager, "save_stats", None)
-        if callable(save_stats):
-            try:
-                save_stats()
-            except Exception:
-                pass
 
         return ScanSummary(
             scan_id=scan_id, status=final_status, queries_total=total_queries, queries_done=done_queries,
@@ -410,6 +395,7 @@ class Scanner:
                     deep_results, deep_events = self.manager.deep_search(
                         query, target=domain, sources=opts.get("deep_sources"), limit=int(opts.get("deep_limit") or 100),
                     )
+                    deep_results = filter_relevant(deep_results, query)
                     for event in deep_events:
                         self.store.add_event(scan_id, query_id, event.engine, event.kind, event.message)
                         if event.kind == "error":
@@ -422,6 +408,29 @@ class Scanner:
                     info = extract_query_info(query)
                     reason = "third-party site does not match target" if info.sites else "no target domain"
                     self.store.add_event(scan_id, query_id, "deep", "info", f"deep sources skipped ({reason})")
+
+            # Automatic archive fallback: when search engines return nothing for a
+            # target-scoped query, archive/index sources still provide evidence.
+            if (not local and not opts.get("deep") and opts.get("archive_fallback", True)
+                    and not stop_event.is_set()):
+                domain = deep_domain(query, opts.get("target") or None)
+                if domain:
+                    fb_results, fb_events = self.manager.deep_search(
+                        query, target=domain, sources=opts.get("fallback_sources") or ["wayback", "urlscan"],
+                        limit=int(opts.get("deep_limit") or 100),
+                    )
+                    fb_results = filter_relevant(fb_results, query)
+                    for event in fb_events:
+                        self.store.add_event(scan_id, query_id, event.engine, event.kind, event.message)
+                        if event.kind == "error":
+                            errors.append(f"{event.engine}: {event.message}")
+                    if fb_results:
+                        add_results(fb_results)
+                        for result in fb_results:
+                            if result.engine not in engines_used:
+                                engines_used.append(result.engine)
+                        self.store.add_event(scan_id, query_id, "archive", "info",
+                                             f"archive fallback returned {len(fb_results)} results")
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
             self.store.add_event(scan_id, query_id, "", "error", f"query failed: {exc}")
@@ -470,10 +479,6 @@ def print_scan_result(store: Storage, summary: ScanSummary, console: Console, *,
     if results and show_results:
         console.print()
         render_results(console, results, limit=show_results, show_snippet=show_snippet)
-    cves = data["stats"].get("cves") or []
-    if cves:
-        console.print()
-        render_cves(console, {"summary": data["stats"].get("cve_summary") or {}, "cves": cves})
     if events:
         render_events(console, data["events"])
     console.print()

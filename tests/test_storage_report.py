@@ -18,7 +18,7 @@ class StorageReportTests(unittest.TestCase):
         self.store = Storage(self.cfg.db_path)
         self.scan_id = self.store.create_scan("search", "", "", {"engine": "duckduckgo"}, total_queries=2)
         self.qids = self.store.add_queries(self.scan_id, [
-            QueryItem(query="site:example.com ext:env", title="ENV", category="Sirlar", severity="critical"),
+            QueryItem(query="site:example.com ext:env", title="ENV", category="Secrets", severity="critical"),
             QueryItem(query="site:example.com ext:sql", title="SQL", category="Backups"),
         ])
 

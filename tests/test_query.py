@@ -1,8 +1,7 @@
 import unittest
 
 from dorkhit.query import (
-    apply_scope, expand_sites, extract_query_info, generate_dorks, relax_variants,
-    search_url, template_substitute, validate_query,
+    apply_scope, extract_query_info, relax_variants, search_url, template_substitute, validate_query,
 )
 
 
@@ -78,10 +77,6 @@ class QueryInfoTests(unittest.TestCase):
 
 
 class ExpansionTests(unittest.TestCase):
-    def test_expand_sites_batches(self):
-        queries = expand_sites("filetype:pdf", ["a.com", "b.com", "c.com"], batch_size=2)
-        self.assertEqual(queries, ["site:a.com OR site:b.com filetype:pdf", "site:c.com filetype:pdf"])
-
     def test_relax_variants_progressive(self):
         q = 'site:example.com filetype:env inurl:config "db_password" after:2024-01-01'
         variants = relax_variants(q, max_variants=3)
@@ -96,15 +91,6 @@ class ExpansionTests(unittest.TestCase):
 
     def test_relax_no_variants_for_simple_keyword(self):
         self.assertEqual(relax_variants("example.com", max_variants=2), [])
-
-    def test_generate_dorks(self):
-        items = generate_dorks(["confidential report", "password"], ["pdf", "docx"], target="example.com", limit=30)
-        queries = [i.query for i in items]
-        self.assertTrue(any("site:example.com" in q for q in queries))
-        self.assertTrue(any("filetype:pdf" in q for q in queries))
-        self.assertTrue(any("intitle:" in q for q in queries))
-        self.assertEqual(len(queries), len(set(queries)))
-        self.assertLessEqual(len(items), 30)
 
     def test_search_url(self):
         self.assertIn("google.com/search?q=site%3Aexample.com", search_url("site:example.com", "google"))

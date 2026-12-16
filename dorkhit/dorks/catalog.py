@@ -161,7 +161,7 @@ class DorkCatalog:
         if config is not None:
             self._load_ghdb_cache()
 
-    # -- yukleme ---------------------------------------------------------
+    # -- loading ---------------------------------------------------------
     def _load_ghdb_cache(self) -> None:
         path = self.config.ghdb_path if self.config else None
         if not path or not Path(path).exists():
@@ -202,7 +202,7 @@ class DorkCatalog:
                 added += 1
         return added
 
-    # -- GHDB guncelleme -------------------------------------------------
+    # -- GHDB update -----------------------------------------------------
     def update_ghdb(self, timeout: float = 30.0) -> int:
         """Downloads exploit-db GHDB data and saves it to ~/.dorkhit/ghdb.json."""
         headers = {
@@ -256,13 +256,13 @@ class DorkCatalog:
         self.ghdb = [self._ghdb_to_dork(item) for item in items]
         return len(items)
 
-    # -- sorgulama -------------------------------------------------------
+    # -- querying --------------------------------------------------------
     def all(self) -> list[Dork]:
         return self.builtin + self.custom + self.ghdb
 
     def by_source(self, source: str | None = "builtin") -> list[Dork]:
         source = (source or "all").lower()
-        if source in ("builtin", "yerlesik", "default"):
+        if source in ("builtin", "default"):
             return list(self.builtin) + list(self.custom)
         if source == "ghdb":
             return list(self.ghdb)
@@ -312,10 +312,10 @@ class DorkCatalog:
         text_l = (text or "").strip().lower()
 
         def match(dork: Dork) -> bool:
-            if profile_l and profile_l not in ("all", "hepsi", "*"):
+            if profile_l and profile_l not in ("all", "*"):
                 if profile_l not in [p.lower() for p in dork.profiles]:
                     return False
-            if category_l and category_l not in ("all", "hepsi"):
+            if category_l and category_l not in ("all",):
                 if category_l not in dork.category.lower() and category_l not in [t.lower() for t in dork.tags]:
                     return False
             if wanted_tags:

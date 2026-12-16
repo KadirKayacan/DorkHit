@@ -10,8 +10,7 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "general": {
-        "engine": "quality",
-        "quality_top_n": 4,
+        "engine": "auto",
         "pages": 1,
         "delay": 1.5,
         "timeout": 15,
@@ -41,15 +40,13 @@ DEFAULTS: dict[str, Any] = {
         "deep_cooldown": 300,
         "multi_workers": 6,
         "multi_engines": [
-            "google", "duckduckgo", "bing", "searx", "brave", "mojeek", "yahoo",
-            "startpage", "ecosia", "yandex", "qwant", "wiby",
+            "google", "duckduckgo", "bing", "brave", "searx", "mojeek", "yahoo",
         ],
     },
     "keys": {
         "google_api_key": "",
         "google_cx": "",
         "github_token": "",
-        "shodan_api_key": "",
         "virustotal_api_key": "",
         "otx_api_key": "",
         "nvd_api_key": "",
@@ -73,13 +70,36 @@ ENV_MAP: dict[str, tuple[str, str]] = {
     "GOOGLE_CSE_CX": ("keys", "google_cx"),
     "GITHUB_TOKEN": ("keys", "github_token"),
     "GH_TOKEN": ("keys", "github_token"),
-    "SHODAN_API_KEY": ("keys", "shodan_api_key"),
     "VIRUSTOTAL_API_KEY": ("keys", "virustotal_api_key"),
     "OTX_API_KEY": ("keys", "otx_api_key"),
     "NVD_API_KEY": ("keys", "nvd_api_key"),
 }
 
-_SECRET_KEYS = {"google_api_key", "github_token", "shodan_api_key", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
+_SECRET_KEYS = {"google_api_key", "github_token", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
+SUPPORTED_ENGINES = ("google", "duckduckgo", "bing", "brave", "searx", "mojeek", "yahoo")
+LEGACY_ENGINES = {"quality": "auto", "scored": "auto", "best": "auto"}
+LEGACY_ENGINE_NAMES = {"ddg": "duckduckgo", "duck": "duckduckgo", "searxng": "searx", "google-cse": "google", "google_cse": "google"}
+
+
+def _normalize_config(data: dict[str, Any]) -> None:
+    """Migrates legacy settings from older config files so scans never fail on them."""
+    general = data.setdefault("general", {})
+    engine = str(general.get("engine") or "auto").strip().lower()
+    engine = LEGACY_ENGINES.get(engine, engine)
+    engine = LEGACY_ENGINE_NAMES.get(engine, engine)
+    general["engine"] = engine
+    general.pop("quality_top_n", None)
+    raw_multi = general.get("multi_engines")
+    if isinstance(raw_multi, list):
+        cleaned: list[str] = []
+        for item in raw_multi:
+            name = LEGACY_ENGINE_NAMES.get(str(item).strip().lower(), str(item).strip().lower())
+            if name in SUPPORTED_ENGINES and name not in cleaned:
+                cleaned.append(name)
+        general["multi_engines"] = cleaned or list(SUPPORTED_ENGINES)
+    keys = data.get("keys")
+    if isinstance(keys, dict):
+        keys.pop("shodan_api_key", None)
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -158,10 +178,6 @@ class Config:
     @property
     def ghdb_path(self) -> Path:
         return self.home / "ghdb.json"
-
-    @property
-    def sitedorks_path(self) -> Path:
-        return self.cache_dir / "sitedorks.csv"
 
     def ensure_dirs(self) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
@@ -254,6 +270,7 @@ def load_config(home: str | os.PathLike[str] | None = None, config_file: str | o
                     coerced = env_value
             data.setdefault(section, {})[key] = coerced
 
+    _normalize_config(data)
     cfg = Config(data, resolved_home, path)
     cfg.ensure_dirs()
     return cfg
