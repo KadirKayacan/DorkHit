@@ -1,0 +1,160 @@
+# DorkHit Mimarisi
+
+Bu belge DorkHit'in iç yapısını, bir sorgunun uçtan uca nasıl işlendiğini ve yeni bir motor/kaynak eklemeyi anlatır.
+
+## 1. Genel akış
+
+```
+                 ┌──────────────────────────────┐
+                 │  CLI / TUI / Web             │
+                 │  cli.py / tui.py / web.py    │
+                 └──────────────┬───────────────┘
+                                │  QueryItem listesi + RunOptions
+                                ▼
+                 ┌──────────────────────────────┐
+                 │  Scanner (scanner.py)        │
+                 │  ThreadPoolExecutor          │
+                 │  --deep  --smart  --verify   │
+                 │  resume / rapor tetikleme    │
+                 └───────┬──────────────┬───────┘
+                         │              │
+             ┌───────────▼────┐   ┌─────▼─────────────────────────┐
+             │ EngineManager  │   │ Deep kaynaklar (indexes.py)   │
+             │ search_chain() │   │ Wayback / CommonCrawl /       │
+             │ cooldown       │   │ URLScan / grep.app / GitHub   │
+             │ relevance      │   └─────┬─────────────────────────┘
+             └───┬────────┬───┘         │
+                 │        │             │
+      ┌──────────▼─┐  ┌───▼─────────┐   │
+      │ BaseEngine │  │ SearchResult │◄──┘
+      │ Google     │  │ (models.py)  │
+      │ DuckDuckGo │  └──────┬───────┘
+      │ Bing       │         │
+      │ SearXNG    │         ▼
+      │ Brave ...  │  ┌──────────────────────────────┐
+      └────────────┘  │ Storage (storage.py, SQLite) │
+                      │ scans/queries/results/events │
+                      └──────┬───────────┬───────────┘
+                             │           │
+                   ┌─────────▼──┐   ┌────▼─────────────┐
+                   │ enrich.py  │   │ report.py        │
+                   │ --verify   │   │ HTML/JSON/CSV/MD │
+                   └────────────┘   └──────────────────┘
+```
+
+## 2. Modüller
+
+| Modül | Sorumluluk |
+|---|---|
+| `cli.py` | `argparse` komut ağacı, bağlam (`Ctx`: cfg + console) oluşturma, çıktı biçimleri (tablo/sessiz/JSON). |
+| `tui.py` | Rich tabanlı menü; aynı `Scanner`/`report`/`recon` API'lerini çağırır. |
+| `config.py` | Varsayılanlar + `~/.dorkhit/config.toml` + ortam değişkenleri; `Config.get("bolum.anahtar")`. |
+| `query.py` | Operatör tokenizer'ı, doğrulama, `extract_query_info`, şablon/scope uygulama, `expand_sites`, `relax_variants`, `generate_dorks`. |
+| `relevance.py` | `filter_relevant(results, query)`: site/negatif site/filetype/keyword kısıtlarına göre sonuç süzme. |
+| `scanner.py` | Sorgu seti üretme, paralel yürütme, `--smart` gevşetme, `--deep` çağrıları, doğrulama, kesme/resume, rapor tetikleme. |
+| `storage.py` | SQLite şeması ve thread-safe CRUD; URL tekilleştirme + `seen_in` birleştirme. |
+| `enrich.py` | `verify_url` (HTTP durum/başlık/sunucu/içerik tipi), `verify_result_rows`, `wayback_availability`, `resolve_ip`. |
+| `report.py` | `build_report_data` istatistikleri; konsol tabloları; HTML/JSON/JSONL/CSV/MD/TXT üreticileri. |
+| `recon.py` | Alt alan adı + canlı host + Shodan InternetDB orkestrasyonu. |
+| `web.py` | SQLite'tan her istekte taze rapor üreten `ThreadingHTTPServer`. |
+| `htmlutil.py` | Bağımlılıksız DOM çözücü (`Node`, `parse_html`); script/style metnini atar, kapanmamış etiketleri tolere eder. |
+| `utils.py` | Yönlendirme çözme (`unwrap_url`), kanonik URL, kök alan adı, proxy havuzu, `RateLimiter`, UA listesi. |
+| `models.py` | `SearchResult`, `EngineResponse`, `Dork`, `QueryItem`, `ChainEvent`, `ScanSummary`. |
+| `engines/*` | Motor uygulamaları + `EngineManager` + indeks/arşiv kaynakları. |
+| `dorks/*` | 271 yerleşik dork, GHDB/özel dosya kataloğu, site koleksiyonları. |
+
+## 3. Sorgu yaşam döngüsü
+
+1. **Üretim**
+   - `search`: `-q` veya stdin satırları → `QueryItem(source="manual")`.
+   - `scan`: `DorkCatalog.search(profile, category, tags, severity, source, text)` → `scope_query_items(dorks, target)` → `apply_scope` + `template_substitute`. Geçersiz (error seviyeli) sorgular atlanır, tekrarlar birleştirilir.
+   - `sitescan`: `get_sites` + `expand_sites(query, sites, batch_size)`.
+   - `generate`: `generate_dorks(keywords, filetypes, target)`.
+2. **Kayıt**: `Scanner.run` yeni taramada `scans` + `queries` satırlarını oluşturur; resume'da `reset_incomplete` ile `running` sorgular `pending`e çekilir ve yalnızca bekleyenler alınır.
+3. **Yürütme** (`_process_query`, worker thread):
+   - `manager.search_chain(query, engine, pages, limit, allow_fallback)` çağrılır.
+   - Zincirdeki her motor için sayfalar sırayla çağrılır (`engine.search(query, page, limit=10)`).
+   - Her yanıt için: engel → `blocked_engines` + cooldown; hata → `errors`; boş → sonraki motor; sonuç → `filter_relevant`; tamamen alakasızsa motor engellenmiş sayılır; kısmen alakasızsa yalnızca ilgili sonuçlar alınır.
+   - Sonuçlar `canonicalize_url` anahtarıyla birleştirilir (`merge_from` → `seen_in`).
+   - `--smart`: sonuç sayısı `min_results` altındaysa `relax_variants` ile en fazla `max_relaxed` varyant denenir; sonuçlara `relaxed_from`/`variant` yazılır.
+   - `--deep`: `deep_domain(query, target)` hedefle uyumlu bir alan adı döndürürse `manager.deep_search(...)` çağrılır. Üçüncü taraf `site:` dork'larında atlanır ve olay yazılır.
+4. **Kalıcılaştırma**: her sonuç `store.upsert_result(scan_id, query_id, result)` ile yazılır; yeni sonuçlar akış dosyasına (`--stream-jsonl`) eklenir.
+5. **Sorgu kapanışı**: `finish_query(status, engines, result_count, error, elapsed)`. Durum: motor sonuç verdiyse `done`, yalnızca engeller varsa `blocked`, aksi hâlde `done`.
+6. **Doğrulama**: `--verify` ise tarama sonunda doğrulanmamış tüm sonuçlar `verify_result_rows` ile paralel ziyaret edilir ve `update_result_verification` ile yazılır.
+7. **Rapor**: `build_report_data` istatistikleri hesaplar; `stats_json` güncellenir; `output_dir` veya `reports/scan-N` altına istenen formatlar yazılır.
+
+## 4. Motor sözleşmesi ve yeni motor ekleme
+
+Her motor `BaseEngine` türetir ve tek metodu uygular:
+
+```python
+class YeniMotorEngine(BaseEngine):
+    name = "yenimotor"
+    display_name = "Yeni Motor"
+
+    def search(self, query: str, page: int = 0, limit: int = 10, **kwargs) -> EngineResponse:
+        started = time.monotonic()
+        try:
+            resp = self.http.get("https://ornek.test/search", params={"q": query, "page": page + 1},
+                                 min_interval=1.5, rate_key="yenimotor")
+        except NetworkError as exc:
+            return self.make_response(query, page, error=str(exc), started=started)
+        reason = detect_block_reason(resp.text, str(resp.url), resp.status_code)
+        if reason:
+            return self.make_response(query, page, blocked=True, block_reason=reason, started=started)
+        parsed = parse_ornek_html(resp.text)          # [(url, title, snippet)]
+        results = [self.make_result(u, t, s, query=query, page=page, metadata={"route": "html"})
+                   for u, t, s in parsed[:limit]]
+        return self.make_response(query, page, results=results, started=started)
+```
+
+Ek adımlar:
+
+1. Ayrıştırıcıyı saf fonksiyon olarak yazın (`parse_xxx_html(text)`) — birim testi kolay olur.
+2. `engines/__init__.py` içindeki `ENGINE_CLASSES` sözlüğüne ekleyin; `AUTO_ORDER` ve `ENGINE_ALIASES` tercihlerini güncelleyin.
+3. Engellenme tespiti için `engines/http.py::detect_block_reason` anahtar kelimelerini genişletin.
+4. `tests/test_parsers.py` ve `tests/fixtures/` altına örnek HTML/JSON ekleyin.
+
+Yeni bir derin kaynak için `engines/indexes.py` içinde `SourceResponse` döndüren bir fonksiyon yazın ve `EngineManager.deep_search` içindeki `wanted` dallarına ekleyin.
+
+## 5. Alaka filtresi ayrıntıları
+
+`filter_relevant` sorgu bilgisini `extract_query_info` ile çıkarır:
+
+- **site**: `host == site` veya `host.endswith("." + site)` (www toleransı); `-site:` eşleşenler elenir.
+- **filetype/ext**: URL yolu `.uzanti` ile bitmeli ya da meta `mime`/`file_format` uzantıyı içermeli.
+- **anahtar kelimeler**: tırnaklı ifadeler ve düz kelimeler; stopword'ler (`index`, `of`, `the`, `site`, `http`, `com` ...) atılır. Kalan token'lardan en az biri URL+başlık+özet+display_link+mime içinde geçmelidir.
+
+Hiçbir kısıt yoksa tüm sonuçlar korunur. Bu filtre özellikle veri merkezi IP'lerinde sorguyu yok sayan motorlara karşı zincirin doğru motora geçmesini sağlar.
+
+## 6. Veritabanı şeması (özet)
+
+- `scans(id, created_at, updated_at, finished_at, kind, target, profile, status, options_json, stats_json, total_queries, done_queries, result_count)`
+- `queries(id, scan_id, idx, query, source, dork_id, title, category, severity, mode, tags_json, status, engines_json, result_count, error, elapsed, started_at, finished_at)`
+- `results(id, scan_id, query_id, url, canonical_url, title, snippet, engine, filetype, domain, source_kind, archive_url, status_code, content_type, server, page_title, verified_at, metadata_json, created_at, UNIQUE(scan_id, canonical_url))`
+- `events(id, scan_id, query_id, ts, engine, kind, message)`
+
+`Storage` tek bağlantıyı `RLock` ile korur; WAL modu açıktır. `seen_in`, `verification`, `relaxed_from`, `searx_host`, `route` gibi ek bilgiler `metadata_json` içinde tutulur.
+
+## 7. Eşzamanlılık ve hata yönetimi
+
+- Sorgular `ThreadPoolExecutor` ile paralel çalışır (`--workers`). Motor nesneleri paylaşılır; `HttpClient` oturumları `threading.local`'dır, `RateLimiter` anahtar başına kilit kullanır, DDG/SearX durumları kendi kilitleriyle korunur.
+- `EngineManager._cooldowns` motor başına engel zamanı tutar; engel türü `captcha`, `rate_limited`, `anomaly_wall`, `challenge`, `forbidden` veya alakasız sonuçsa cooldown uygulanır.
+- `KeyboardInterrupt`: `stop_event` set edilir, bekleyen future'lar iptal edilir, çalışanlar tamamlanır, tarama `interrupted` işaretlenir; bekleyen sorgular resume için saklanır.
+- Ağ hataları motoru çökertmez; `EngineResponse.error` / `blocked` olarak döner ve olay kaydına yazılır.
+- Raporlama hataları tarama sonucunu bozmaz; uyarı basılır.
+
+## 8. Yapılandırma önceliği
+
+1. CLI seçenekleri (`--engine`, `--pages`, `--workers`, `--proxy`, `-H` ...)
+2. Ortam değişkenleri (`GOOGLE_API_KEY`, `GOOGLE_CX`, `GITHUB_TOKEN`, `DORKHIT_ENGINE`, `DORKHIT_PROXY`, ...)
+3. `config.toml`
+4. `DEFAULTS` (`config.py`)
+
+## 9. Bilinen sınırlar
+
+- Google'ın JS duvarı ve captcha'sı otomatik olarak yalnızca CSE API veya Playwright (manuel köprüyle) ile aşılabilir; HTTP katmanı çoğu bulut IP'sinde `js_required` döner — bu bir hata değil, zincirin beklenen davranışıdır.
+- Halka açık SearXNG örnekleri sık sık anti-bot duvarı arkasındadır; kendi örneğiniz en iyi sonucu verir.
+- Wayback Machine ve Common Crawl zaman zaman 5xx döner; DorkHit bunu olay olarak kaydeder ve diğer kaynaklarla devam eder.
+- `--deep` büyük profillerde (özellikle `bugbounty`/`full`) yavaştır; `quick` profili veya `--limit-queries` ile başlayın.
+- Grep.app/GitHub kod araması token/bot duvarına bağlıdır; başarısızlıklar olay kaydına yazılır.

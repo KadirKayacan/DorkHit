@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dorkhit"
+version = "1.0.0"
+description = "DorkHit - Cok katmanli, coklu motorlu ve arsiv destekli gelismis OSINT / dorking araci"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "DorkHit" }]
+keywords = ["osint", "dorking", "google-dorks", "bugbounty", "recon", "search"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+dependencies = [
+    "requests>=2.31",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.40"]
+tls = ["curl_cffi>=0.7"]
+socks = ["PySocks>=1.7"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+dorkhit = "dorkhit.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dorkhit*"]
+
+[tool.setuptools.package-data]
+dorkhit = ["dorks/*.json", "dorks/*.csv", "py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

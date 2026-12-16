@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><title>Bing: test</title>
+<item><title>Example Admin Panel</title><link>https://example.com/admin</link><description>Admin &lt;b&gt;panel&lt;/b&gt; login page</description><pubDate>Mon, 01 Jan 2026 00:00:00 GMT</pubDate></item>
+<item><title>Example Backup</title><link>https://example.com/backup.zip</link><description>Backup archive</description></item>
+</channel></rss>

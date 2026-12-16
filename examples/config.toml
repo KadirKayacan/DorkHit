@@ -1,0 +1,41 @@
+# Ornek DorkHit yapilandirmasi
+# Kopyalayin: ~/.dorkhit/config.toml
+# veya:        dorkhit --config ./examples/config.toml ...
+
+[general]
+engine = "auto"
+pages = 1
+delay = 1.5
+timeout = 15
+workers = 3
+proxy = ""
+deep = false
+deep_sources = ["wayback", "commoncrawl", "urlscan"]
+deep_limit = 100
+verify = false
+smart = false
+captcha_bridge = false
+google_playwright = false
+google_headless = true
+google_use_cse = true
+google_adsbot = false
+google_curl_cffi = false
+google_tld = "com"
+searx_auto_discover = true
+searx_max_instances = 8
+auto_report = true
+engine_cooldown = 180
+deep_cooldown = 300
+
+[keys]
+google_api_key = ""
+google_cx = ""
+github_token = ""
+shodan_api_key = ""
+
+[searx]
+hosts = []
+
+[output]
+format = "table"
+report_formats = ["html", "json", "csv", "md"]

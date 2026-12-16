@@ -1,0 +1,1 @@
+{"results": [{"url": "https://example.com/a", "title": "Example A", "content": "Content A", "engine": "google", "engines": ["google", "bing"], "score": 1.5}, {"url": "https://example.org/b", "title": "Example B", "content": "Content B", "engine": "duckduckgo"}], "unresponsive_engines": []}

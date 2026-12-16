@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# DorkHit'i kurulum yapmadan calistirmak icin ince sarmalayici.
+# Kurulumlu kullanim: pip install -e . && dorkhit ...
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m dorkhit "$@"

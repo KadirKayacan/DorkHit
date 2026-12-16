@@ -1,0 +1,158 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run_cli(args, workspace, extra_env=None, timeout=90):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ROOT)
+    env["DORKHIT_HOME"] = str(workspace)
+    env.pop("GOOGLE_API_KEY", None)
+    env.pop("GOOGLE_CX", None)
+    env["PYTHONWARNINGS"] = "ignore"
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, "-m", "dorkhit", *args],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=timeout,
+    )
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self.tmp.name) / "home"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_help_and_version(self):
+        res = run_cli(["--help"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("search", res.stdout)
+        self.assertIn("scan", res.stdout)
+        res = run_cli(["search", "--help"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("--deep", res.stdout)
+
+    def test_scan_dry_run_and_silent(self):
+        res = run_cli(["scan", "-t", "https://www.Example.com/path", "--profile", "quick", "--dry-run", "--show", "5",
+                       "--workspace", str(self.ws)], self.ws)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("site:example.com", res.stdout)
+        res = run_cli(["scan", "-t", "example.com", "--profile", "quick", "--dry-run", "--silent"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = [l for l in res.stdout.splitlines() if l.strip()]
+        self.assertGreaterEqual(len(lines), 10)
+        self.assertTrue(all("example" in l for l in lines))
+
+    def test_dorks_stats_list_show_and_export(self):
+        res = run_cli(["dorks", "stats", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertGreaterEqual(data["stats"]["builtin"], 250)
+        self.assertIn("quick", data["profiles"])
+        res = run_cli(["dorks", "list", "--profile", "quick", "--limit", "5", "--json"], self.ws)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["count"], 5)
+        self.assertTrue(all("quick" in d["profiles"] for d in data["dorks"]))
+        dork_id = data["dorks"][0]["id"]
+        res = run_cli(["dorks", "show", dork_id, "--json"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(json.loads(res.stdout)["dork"]["id"], dork_id)
+        out_file = Path(self.tmp.name) / "export.txt"
+        res = run_cli(["dorks", "export", "--profile", "quick", "-o", str(out_file)], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("site:", out_file.read_text(encoding="utf-8"))
+
+    def test_generate_txt(self):
+        res = run_cli(["generate", "-t", "example.com", "-k", "password", "--ext", "pdf,env", "--format", "txt"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("site:example.com", res.stdout)
+        self.assertIn("filetype:pdf", res.stdout)
+
+    def test_config_set_get_path(self):
+        res = run_cli(["config", "set", "general.engine=duckduckgo"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = run_cli(["config", "get", "general.engine"], self.ws)
+        self.assertEqual(res.stdout.strip(), "duckduckgo")
+        res = run_cli(["config", "path", "--json"], self.ws)
+        payload = json.loads(res.stdout)
+        self.assertTrue(payload["config"].startswith(str(self.ws)))
+        res = run_cli(["config", "set", "keys.google_api_key=secretvalue123"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        res = run_cli(["config", "show", "--json"], self.ws)
+        self.assertNotIn("secretvalue123", res.stdout)
+        self.assertIn("…", json.loads(res.stdout)["keys"]["google_api_key"])
+        res = run_cli(["config", "set", "badkey=1"], self.ws)
+        self.assertNotEqual(res.returncode, 0)
+
+    def test_doctor_offline_json(self):
+        res = run_cli(["doctor", "--offline", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertIn("info", payload)
+        self.assertEqual(payload["info"]["workspace"], str(self.ws.resolve()))
+        self.assertFalse(payload["internet"]["ok"])
+
+    def test_sites_list_and_show(self):
+        res = run_cli(["sites", "list", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        cats = json.loads(res.stdout)
+        self.assertIn("paste", cats)
+        self.assertGreater(cats["dev"], 5)
+        res = run_cli(["sites", "show", "paste"], self.ws)
+        self.assertIn("pastebin.com", res.stdout)
+
+    def test_results_and_report_from_saved_scan(self):
+        # API ile tarama olusturup CLI ile okuyalim
+        code = f"""
+from dorkhit.config import load_config
+from dorkhit.storage import Storage
+from dorkhit.models import QueryItem, SearchResult
+cfg = load_config({str(self.ws)!r})
+store = Storage(cfg.db_path)
+sid = store.create_scan('search', '', '', {{}}, 1)
+qid = store.add_queries(sid, [QueryItem(query='site:example.com ext:env')])[0]
+r = SearchResult(url='https://example.com/.env', title='Env', snippet='secret content', engine='wayback', is_archive=True,
+                 archive_url='https://web.archive.org/web/2024/https://example.com/.env', metadata={{'source_kind':'archive'}})
+store.upsert_result(sid, qid, r)
+store.finish_query(qid, 'done', ['wayback'], 1)
+store.update_scan(sid, status='done')
+store.close()
+print(sid)
+"""
+        env = dict(os.environ, PYTHONPATH=str(ROOT), DORKHIT_HOME=str(self.ws))
+        created = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        sid = created.stdout.strip()
+        res = run_cli(["scans", "--json"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(json.loads(res.stdout)[0]["id"], int(sid))
+        res = run_cli(["results", "last", "--urls-only"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout.strip(), "https://example.com/.env")
+        res = run_cli(["results", "last", "--engine", "wayback", "--json"], self.ws)
+        self.assertEqual(json.loads(res.stdout)["count"], 1)
+        out = Path(self.tmp.name) / "custom.html"
+        res = run_cli(["report", "last", "-f", "html", "-o", str(out)], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(out.exists())
+        self.assertIn("https://example.com/.env", out.read_text(encoding="utf-8"))
+        res = run_cli(["report", "last", "--formats", "json,csv,md", "-o", str(Path(self.tmp.name) / "multi")], self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(list((Path(self.tmp.name) / "multi").glob("scan-*"))), 3)
+
+    def test_search_without_query_shows_error(self):
+        res = run_cli(["search"], self.ws)
+        self.assertNotEqual(res.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
