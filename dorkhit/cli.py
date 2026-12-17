@@ -1013,7 +1013,7 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
             internet_detail = f"HTTP {response.status_code}"
         except Exception as exc:
             internet_detail = f"{type(exc).__name__}: {exc}"[:120]
-    discovery_sources = ["urlscan", "wayback", "robots/sitemap/homepage"] + sorted(plugin_manager.sources)
+    discovery_sources = ["urlscan", "wayback", "commoncrawl", "robots/sitemap/homepage"] + sorted(plugin_manager.sources)
     payload = {"info": info, "deps": optional, "keys": keys,
                "discovery": discovery_sources,
                "plugins": plugin_manager.to_dict(),
@@ -1031,7 +1031,7 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     table.add_row("Workspace", info["workspace"])
     table.add_row("Config", f"{info['config']} ({'present' if cfg.config_file.exists() else 'not created'})")
     table.add_row("Internet", f"{'OK' if internet else 'NO'} ({internet_detail})")
-    table.add_row("Keyless target discovery", "URLScan · Wayback · robots.txt · sitemap · homepage links")
+    table.add_row("Keyless target discovery", "URLScan · paginated Wayback · Common Crawl · robots.txt · sitemap · homepage links")
     enabled_engines = [name for name, info in engines.items() if info["enabled"]]
     table.add_row("Search APIs (global search)", ", ".join(enabled_engines) if enabled_engines else
                   "not configured (optional: Google CSE keys, Bing, Brave or SearXNG)")

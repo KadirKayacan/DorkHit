@@ -13,7 +13,7 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 # Smart suggestions and continuous monitoring
 "$DORKHIT" suggest example.com --discover
 "$DORKHIT" monitor example.com --fail-on-new
-"$DORKHIT" diff last second-last 2>/dev/null || true
+"$DORKHIT" diff 1 2 || true
 
 # Plugins
 "$DORKHIT" plugins list
@@ -29,7 +29,7 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 "$DORKHIT" search 'site:example.com ext:env'
 "$DORKHIT" search 'site:example.com inurl:login' --verify
 
-# Global dork queries (require GOOGLE_API_KEY + GOOGLE_CX)
+# Global dork queries (direct Google by default; optional search APIs)
 "$DORKHIT" search 'intitle:"index of" "parent directory"'
 
 # Recon and subdomains

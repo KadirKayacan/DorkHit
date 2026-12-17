@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable
 from .config import Config
 from .models import Dork, SearchResult
 
-RESERVED_SOURCE_NAMES = {"live", "urlscan", "wayback"}
+RESERVED_SOURCE_NAMES = {"live", "urlscan", "wayback", "commoncrawl"}
 
 
 @dataclass

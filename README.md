@@ -36,11 +36,12 @@ The reliable keyless core is **target research**:
 Requires Python 3.11+ and only `requests` + `rich`.
 
 ```bash
-cd /opt/DorkHit
+git clone https://github.com/KadirKayacan/DorkHit.git
+cd DorkHit
 pip install -r requirements.txt
 ./bin/dorkhit --version
-ln -sf /opt/DorkHit/bin/dorkhit ~/.local/bin/dorkhit   # `dorkhit` works from any directory
-# or: pip install -e .
+ln -sf "$PWD/bin/dorkhit" ~/.local/bin/dorkhit   # `dorkhit` works from any directory
+# or for development/optional extras: pip install -e ".[dev]" / ".[browser]" / ".[tls]"
 ```
 
 ---
@@ -117,9 +118,10 @@ dorkhit recon example.com --no-live --sources certspotter,rapiddns,urlscan,subdo
 dorkhit cve CVE-2024-3400
 dorkhit cve --scan last
 
-# Catalog and health check
+# Catalog, benchmark and health check
 dorkhit dorks update
 dorkhit dorks list --profile quick --limit 20
+dorkhit benchmark --iterations 3 --strict
 dorkhit doctor
 ```
 
@@ -301,7 +303,7 @@ def register(api):
 The API (`register(api)`) supports:
 
 - `api.add_dork(dork_or_dict, **overrides)` / `api.add_dorks([...])`
-- `api.add_source(name, discover_fn)` — signature may be `discover(target, config=None, timeout=10, queries=None)`; sync or async; returns `SearchResult` objects or dicts with `url`. Source names `live`, `urlscan`, `wayback` are reserved.
+- `api.add_source(name, discover_fn)` — signature may be `discover(target, config=None, timeout=10, queries=None)`; sync or async; returns `SearchResult` objects or dicts with `url`. Source names `live`, `urlscan`, `wayback`, `commoncrawl` are reserved.
 - `api.add_dork_file(path)`
 
 Modules may alternatively expose module-level `DORKS`/`get_dorks()` and `SOURCES`/`get_sources()` without `register`. Plugin dorks get `source="plugin"` and `plugin` tags; plugin sources run in parallel with built-in discovery and appear in inventory source status and events. Errors are isolated per plugin (`dorkhit plugins validate`, `dorkhit doctor`, `plugins list`). See [`examples/plugins/example_plugin.py`](examples/plugins/example_plugin.py).
@@ -440,6 +442,8 @@ benchmarks/         # standalone benchmark runner + methodology README
 
 Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · research notes: [`docs/RESEARCH.md`](docs/RESEARCH.md) · example plugin: [`examples/plugins/example_plugin.py`](examples/plugins/example_plugin.py).
 
+---
+
 ## Limitations and transparency
 
 - **Google direct blocks** — from data-center/shared IPs Google may serve a JavaScript/captcha wall. DorkHit reports this honestly and disables direct Google for the remainder of the scan; install the optional browser extra, use a residential proxy/VPN, or configure Google CSE/Bing/Brave/SearXNG keys for reliable global coverage.
@@ -455,7 +459,7 @@ Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · research notes: [`doc
 ## Tests
 
 ```bash
-cd /opt/DorkHit
+cd DorkHit
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```
 
