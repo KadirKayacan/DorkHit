@@ -20,6 +20,9 @@ from dorkhit.plugins import load_plugins
 from dorkhit.report import build_report_data, export_scan, render_html, write_single_report
 from dorkhit.sarif import build_sarif, render_sarif
 from dorkhit.scanner import Scanner
+from dorkhit.google_web import (
+    GoogleWebClient, GoogleWebError, detect_google_block, parse_google_html,
+)
 from dorkhit.scoring import effective_severity, enrich_result, priority_label, priority_score
 from dorkhit.search_engines import (
     BingSearchClient, BraveSearchClient, SearxNGClient, SearchEngineError, build_search_clients,
@@ -145,6 +148,108 @@ class SearchEngineTests(unittest.TestCase):
                              kind="search", target="example.com")
                 self.assertEqual(len(quota.calls), 1)
                 self.assertEqual(len(ok.calls), 2)
+            finally:
+                store.close()
+
+
+class GoogleWebTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = load_config(self.tmp.name)
+        self.cfg.set("search.google_browser", "off")
+        self.cfg.set("search.google_delay", 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parse_google_html_and_blocks(self):
+        html = (
+            '<div class="MjjYud"><a href="/url?q=https://example.com/admin&amp;sa=U"><h3>Admin Panel</h3></a>'
+            '<div class="VwiC3b">Admin login page for example.</div></div>'
+            '<div class="MjjYud"><a href="/goto?url=https%3A%2F%2Fexample.com%2F.env"><h3>Env File</h3></a>'
+            '<div class="VwiC3b">DATABASE_URL=postgres://...</div></div>'
+            '<a href="https://www.google.com/search?q=x"><h3>Internal</h3></a>'
+            '<a href="/url?q=https://example.com/admin"><h3>Duplicate</h3></a>'
+        )
+        results = parse_google_html(html, query="site:example.com admin")
+        self.assertEqual([r.url for r in results], ["https://example.com/admin", "https://example.com/.env"])
+        self.assertEqual(results[0].engine, "google_web")
+        self.assertIn("Admin login", results[0].snippet)
+        self.assertEqual(detect_google_block("<html>enablejs</html>")[0], "js_required")
+        self.assertEqual(detect_google_block("our systems have detected unusual traffic")[0], "captcha")
+        self.assertEqual(detect_google_block("x", "https://www.google.com/sorry/index", 200)[0], "captcha")
+        self.assertEqual(detect_google_block("", "", 429)[0], "rate_limited")
+
+    def test_google_web_http_parse_and_errors(self):
+        html = ('<div class="g"><a href="https://example.com/.env"><h3>Env</h3></a>'
+                '<div class="VwiC3b">DB_PASSWORD</div></div>')
+        with mock.patch("dorkhit.google_web.requests.get", return_value=FakeResponse(200, text=html)) as get:
+            results = GoogleWebClient(self.cfg).search("site:example.com ext:env", limit=5)
+        self.assertEqual([r.url for r in results], ["https://example.com/.env"])
+        self.assertEqual(results[0].metadata["discovery"], "google_direct")
+        params = get.call_args.kwargs
+        self.assertEqual(params["cookies"]["CONSENT"], "YES+cb.20210328-17-p0.en+FX+123")
+        self.assertIn("q=site%3Aexample.com", get.call_args.args[0])
+
+        self.cfg.set("search.google_browser", "auto")
+        with mock.patch("dorkhit.google_web.requests.get",
+                        return_value=FakeResponse(200, text="<html>enablejs</html>")), \
+             mock.patch.object(GoogleWebClient, "_playwright_available", return_value=False):
+            with self.assertRaises(GoogleWebError) as ctx:
+                GoogleWebClient(self.cfg).search("site:example.com")
+        self.assertIn("JavaScript", str(ctx.exception))
+        self.assertIn("dorkhit[browser]", str(ctx.exception))
+        self.cfg.set("search.google_browser", "off")
+
+        empty_html = "<html><body>Your search - xyz - did not match any documents.</body></html>"
+        with mock.patch("dorkhit.google_web.requests.get", return_value=FakeResponse(200, text=empty_html)):
+            self.assertEqual(GoogleWebClient(self.cfg).search("site:example.invalid xyz"), [])
+
+        self.cfg.set("search.google_web", False)
+        self.assertFalse(GoogleWebClient(self.cfg).enabled)
+        with self.assertRaises(GoogleWebError):
+            GoogleWebClient(self.cfg).search("x")
+
+    def test_google_web_browser_fallback_and_scanner_disable(self):
+        self.cfg.set("search.google_browser", "auto")
+        client = GoogleWebClient(self.cfg)
+        client._search_http = mock.Mock(side_effect=GoogleWebError("Google requires JavaScript (JS wall)", reason="js_required"))
+        client._playwright_available = mock.Mock(return_value=True)
+        client._search_browser = mock.Mock(return_value=[SearchResult(
+            url="https://example.com/.env", engine="google_web",
+            metadata={"source_kind": "search", "route": "browser"})])
+        results = client.search("site:example.com ext:env", limit=3)
+        self.assertEqual(results[0].url, "https://example.com/.env")
+        self.assertEqual(client._search_browser.call_count, 1)
+        # Once blocked, subsequent calls fail fast without a new request.
+        self.cfg.set("search.google_browser", "off")
+        blocked = GoogleWebClient(self.cfg)
+        with mock.patch("dorkhit.google_web.requests.get",
+                        return_value=FakeResponse(200, text="<html>enablejs</html>")):
+            with self.assertRaises(GoogleWebError):
+                blocked.search("q1")
+            with self.assertRaises(GoogleWebError):
+                blocked.search("q2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config(tmp)
+            cfg.set("search.google_browser", "off")
+            cfg.set("search.google_delay", 0)
+            store = Storage(cfg.db_path)
+            try:
+                with mock.patch("dorkhit.google_web.requests.get",
+                                return_value=FakeResponse(200, text="<html>enablejs</html>")) as get:
+                    scanner = Scanner(cfg, store, console=Console(quiet=True), quiet=True,
+                                      discovery_fn=lambda target, config, timeout=15, queries=None: DiscoveryResult(target=target))
+                    summary = scanner.run([
+                        QueryItem(query="site:example.com ext:env"),
+                        QueryItem(query="site:example.com ext:sql"),
+                    ], options={"workers": 1, "auto_report": False, "verify": False},
+                        kind="search", target="example.com")
+                self.assertEqual(get.call_count, 1)  # disabled after first JS wall
+                self.assertEqual(summary.results_total, 0)
+                events = store.get_events(summary.scan_id)
+                self.assertTrue(any(e["engine"] == "google_web" and e["kind"] == "error" for e in events))
             finally:
                 store.close()
 

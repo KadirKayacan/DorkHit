@@ -26,7 +26,7 @@ from .recon import run_recon
 from .report import export_scan, write_single_report
 from .scanner import Scanner, print_scan_result
 from .scoring import enrich_result
-from .search_engines import describe_search_clients, search_engines_available
+from .search_engines import build_search_clients, describe_search_clients
 from .storage import Storage
 from .monitor import diff_scans, has_important_changes
 from .plugins import load_plugins
@@ -41,8 +41,9 @@ EPILOG = f"""\
 Examples:
   dorkhit scan example.com                         target exposure scan (default profile: quick)
   dorkhit scan example.com --profile full --verify
+  dorkhit google 'site:example.com ext:env'        query Google directly (no API key)
   dorkhit search 'site:example.com ext:env'        target-scoped dork (no API key needed)
-  dorkhit search 'intitle:"index of" "parent directory"'   global dork (uses configured search API)
+  dorkhit search 'intitle:"index of" "parent directory"'   global dork (direct Google or search API)
   dorkhit monitor example.com                      scan and diff against previous snapshot
   dorkhit diff 3 4                                 compare two stored scans
   dorkhit suggest example.com --discover           target-specific dork suggestions
@@ -98,6 +99,8 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--snippets", action="store_true", help="Show snippets under each result")
     parser.add_argument("--plugin", action="append", default=None, metavar="PATH",
                         help="Extra plugin file or directory to load (repeatable)")
+    parser.add_argument("--google-web", action=argparse.BooleanOptionalAction, default=None,
+                        help="Query Google directly (default: on; configure with search.google_web)")
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +130,7 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
     limit = int(cfg.get("general.limit_per_query", 50) or 50) if limit_arg is None else int(limit_arg)
     suggest_arg = getattr(args, "suggest", None)
     suggest = bool(cfg.get("general.suggest", False)) if suggest_arg is None else bool(suggest_arg)
+    google_web_arg = getattr(args, "google_web", None)
     return {
         "workers": int(getattr(args, "workers", None) or cfg.get("general.workers", 3) or 3),
         "timeout": float(getattr(args, "timeout", None) or cfg.get("general.timeout", 15) or 15),
@@ -141,6 +145,7 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
         "suggest": suggest,
         "suggest_limit": int(cfg.get("general.suggest_limit", 10) or 10),
         "plugin_paths": [str(p) for p in (getattr(args, "plugin", None) or []) if str(p).strip()],
+        "google_web": google_web_arg,
         "exclude_domains": [d.strip() for d in (getattr(args, "exclude_domain", None) or []) if d.strip()],
     }
 
@@ -193,6 +198,17 @@ def _emit_scan_output(store: Storage, summary: ScanSummary, args: argparse.Names
 # ---------------------------------------------------------------------------
 # Handlers
 # ---------------------------------------------------------------------------
+def _effective_search_available(args: argparse.Namespace, cfg: Config) -> bool:
+    """Accounts for the --google-web/--no-google-web CLI override."""
+    flag = getattr(args, "google_web", None)
+    clients = build_search_clients(cfg)
+    if flag is True:
+        return True
+    if flag is False:
+        clients = [c for c in clients if str(getattr(c, "name", "")) != "google_web"]
+    return any(bool(getattr(client, "enabled", False)) for client in clients)
+
+
 def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
     queries = list(getattr(args, "query", None) or []) + list(getattr(args, "query_pos", None) or [])
     if not queries and not sys.stdin.isatty():
@@ -224,20 +240,21 @@ def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
                 if domain and domain not in site_domains:
                     site_domains.append(domain)
         target = site_domains[0] if len(site_domains) == 1 else ""
-        if not target and not search_engines_available(ctx.cfg):
+        if not target and not _effective_search_available(args, ctx.cfg):
             ctx.console.print(
-                "Global web search requires an optional search API (Google CSE keys, Bing, Brave or SearXNG). "
-                "Configure one with:\n"
+                "Direct Google search is disabled (search.google_web=false or --no-google-web) and no search API "
+                "is configured (Google CSE keys, Bing, Brave or SearXNG). Enable one with:\n"
+                "  dorkhit config set search.google_web=true\n"
                 "  dorkhit config set keys.google_api_key=YOUR_KEY && dorkhit config set keys.google_cx=YOUR_CX\n"
                 "  dorkhit config set keys.bing_api_key=YOUR_KEY   # or keys.brave_api_key / search.searx_url\n"
                 "Tip: target-scoped queries such as \"site:example.com ext:env\" work without any key.",
                 markup=False,
             )
             return 2
-        if len(site_domains) > 1 and not search_engines_available(ctx.cfg):
+        if len(site_domains) > 1 and not _effective_search_available(args, ctx.cfg):
             ctx.console.print(
                 "Queries reference multiple different site: domains. Run one site per command "
-                "or configure a search API (Google CSE keys, Bing, Brave or SearXNG) for cross-site queries.",
+                "or enable direct Google / configure a search API (Google CSE keys, Bing, Brave or SearXNG).",
                 markup=False,
             )
             return 2
@@ -920,6 +937,7 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     plugin_manager = load_plugins(cfg)
     keys = {
         "google_cse": cse.enabled,
+        "google_web": engines["google_web"]["enabled"],
         "bing_api_key": bool(cfg.secret("keys.bing_api_key")),
         "brave_api_key": bool(cfg.secret("keys.brave_api_key")),
         "searxng": engines["searxng"]["enabled"],
@@ -966,14 +984,19 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     enabled_engines = [name for name, info in engines.items() if info["enabled"]]
     table.add_row("Search APIs (global search)", ", ".join(enabled_engines) if enabled_engines else
                   "not configured (optional: Google CSE keys, Bing, Brave or SearXNG)")
+    browser = engines["google_web"].get("browser_executable") or ""
+    table.add_row("Direct Google", (
+        "enabled (search.google_web) · browser: " + (browser or "optional Playwright not detected")
+        if engines["google_web"]["enabled"] else "disabled (search.google_web=false)"
+    ))
     table.add_row("API keys", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in keys.items()))
     table.add_row("Plugins", f"{len(plugin_manager.plugins)} plugin(s), {len(plugin_manager.dorks)} dork(s), "
                   f"{len(plugin_manager.sources)} source(s)"
                   if plugin_manager.plugins else "none loaded (add files to ~/.dorkhit/plugins or use --plugin)")
     ctx.console.print(table)
-    ctx.console.print("Target scans (dorkhit scan) and site-scoped searches work without any API key. "
-                      "Global search (no site: filter) uses any configured search API "
-                      "(Google CSE, Bing, Brave or SearXNG).", markup=False)
+    ctx.console.print("Target scans (dorkhit scan) and searches work without any API key: "
+                      "Direct Google is used by default (disable with --no-google-web or search.google_web=false). "
+                      "Optional Google CSE, Bing, Brave and SearXNG APIs broaden coverage.", markup=False)
     footer(ctx.console)
     return 0
 
@@ -1014,6 +1037,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--resume", default=None, metavar="SCAN", help="Resume an interrupted scan (ID or 'last')")
     add_run_options(p)
     p.set_defaults(func=cmd_scan)
+
+    # google
+    p = new_sub("google", "Run dork queries directly on Google (live web search; no API key required)")
+    p.add_argument("query_pos", nargs="*", help="Dork query (positional)")
+    p.add_argument("-q", "--query", action="append", default=[], help="Dork query (repeatable; stdin also accepted)")
+    add_run_options(p)
+    p.set_defaults(func=cmd_search)
 
     # search
     p = new_sub("search", "Run dork queries: keyless for site:target queries, search API for global queries")

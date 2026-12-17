@@ -241,26 +241,44 @@ class SearxNGClient:
 
 
 def build_search_clients(config: Config) -> list[Any]:
-    """Returns enabled optional search-API clients in deterministic order."""
-    clients: list[Any] = [GoogleCSEClient(config), BingSearchClient(config), BraveSearchClient(config), SearxNGClient(config)]
+    """Returns enabled search clients in deterministic order.
+
+    Direct Google (google_web) is enabled by default and needs no API key.
+    Google CSE is used as well when GOOGLE_API_KEY + GOOGLE_CX are configured.
+    """
+    from .google_web import GoogleWebClient
+
+    clients: list[Any] = [
+        GoogleCSEClient(config),
+        GoogleWebClient(config),
+        BingSearchClient(config),
+        BraveSearchClient(config),
+        SearxNGClient(config),
+    ]
     return [client for client in clients if getattr(client, "enabled", False)]
 
 
 def search_engines_available(config: Config) -> bool:
-    """True when at least one optional global search API is configured."""
+    """True when at least one search client (direct Google or an API) is enabled."""
     return bool(build_search_clients(config))
 
 
 def describe_search_clients(config: Config) -> dict[str, dict[str, Any]]:
     """Status map for doctor output."""
+    from .google_web import GoogleWebClient, find_browser_executable
+
+    web = GoogleWebClient(config)
     clients = [
         ("google", GoogleCSEClient(config), "GOOGLE_API_KEY + GOOGLE_CX"),
+        ("google_web", web, "enabled by default (search.google_web=true)"),
         ("bing", BingSearchClient(config), "keys.bing_api_key"),
         ("brave", BraveSearchClient(config), "keys.brave_api_key"),
         ("searxng", SearxNGClient(config), "search.searx_url"),
     ]
-    return {name: {"enabled": bool(getattr(client, "enabled", False)), "configure": hint}
-            for name, client, hint in clients}
+    result = {name: {"enabled": bool(getattr(client, "enabled", False)), "configure": hint}
+              for name, client, hint in clients}
+    result["google_web"]["browser_executable"] = find_browser_executable(config)
+    return result
 
 
 __all__ = [

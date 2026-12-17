@@ -22,6 +22,16 @@ otx_api_key = ""          # optional: AlienVault OTX passive DNS (recon)
 nvd_api_key = ""          # optional: higher NVD rate limit for CVE verification
 
 [search]
+google_web = true         # direct Google web search (no API key; layer 1 HTTP + layer 2 Playwright)
+google_tld = "com"        # google.<tld> domain
+google_lang = "en"        # hl= query param / Accept-Language
+google_country = ""       # optional gl= country code (e.g. tr, us)
+google_delay = 1.5        # polite minimum seconds between direct Google requests
+google_impersonate = true # use curl_cffi Chrome TLS impersonation when installed
+google_browser = "auto"   # auto | playwright | off  (auto tries HTTP, then Playwright if installed)
+google_headless = true    # set false for a visible browser so you can solve a Google captcha
+google_browser_executable = ""  # optional path overrides (also DORKHIT_BROWSER_EXECUTABLE / CHROME_PATH)
+google_profile = ""       # optional persistent browser profile directory
 searx_url = ""            # optional: self-hosted SearXNG base URL (JSON enabled)
 searx_api_key = ""        # optional: bearer token for SearXNG
 bing_market = "en-US"     # Bing market

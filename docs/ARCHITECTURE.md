@@ -1,12 +1,12 @@
 # DorkHit Architecture
 
-Version 2.1.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
+Version 2.2.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
 ## 1. Flow
 
 ```
 CLI (cli.py)
-  scan / search / suggest / monitor / diff / recon / cve / results / report /
+  scan / google / search / suggest / monitor / diff / recon / cve / results / report /
   dorks / plugins / config / doctor
         │
         ▼
@@ -19,7 +19,8 @@ Scanner (scanner.py) ── ThreadPoolExecutor ── single-line progress
   ├── matching.match_inventory(query, entries)
   │     └── QueryMatcher: implicit AND, | OR, parentheses, site/-site, ext,
   │                       inurl, intitle, intext, inanchor, before/after, phrases, negation
-  ├── search_engines (optional): Google CSE, Bing, Brave, SearXNG -> merge live results
+  ├── search_engines: direct Google (google_web, default on) + optional Google CSE / Bing /
+  │                    Brave / SearXNG -> merge live results; per-engine disable on block
   ├── verification (default on): enrich.verify_url + validate.assess_exposure
   │     └── content signatures + query relevance + soft-404 guard + content SHA-256
   ├── scoring: effective severity + 0-100 priority score
@@ -31,12 +32,13 @@ Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py) → c
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Focused commands (scan, search, suggest, monitor, diff, recon, cve, results, report, dorks, plugins, config, doctor). Builds context (`cfg`, `console`), clean output routing, developer footer on human-readable output. No interactive menu. |
+| `cli.py` | Focused commands (scan, google, search, suggest, monitor, diff, recon, cve, results, report, dorks, plugins, config, doctor). Builds context (`cfg`, `console`), clean output routing, developer footer on human-readable output. No interactive menu. |
 | `ui.py` | Single-line-safe Rich renderers: banner, footer, scan summary (matched queries, inventory and sources, verification), numbered result blocks, CVE panel, recon view, history table. |
 | `discovery.py` | Keyless target URL discovery. `discover_urlscan` uses URLScan Search API with scoped `page.domain:` and targeted `filename:` batches. `discover_wayback` reads Wayback CDX JSON. `discover_live` reads robots.txt, follows sitemap indexes/urlsets, captures homepage title and same-domain links. Entries are validated/scoped to the target and merged by canonical URL. |
 | `matching.py` | Compiles each dork into a boolean expression (implicit AND, `|`/OR, parentheses, negation) and evaluates operators against URL/title/snippet fields. Positive/negated `site:` constraints are enforced globally so `site:target a | b` scopes both branches. `inurl` matches the path + host unless the term contains query syntax. |
 | `google_cse.py` | Optional Google Programmable Search JSON API client. Quota/forbidden errors raise `GoogleCSEError`; scanner disables CSE for the remaining queries after a quota/forbidden error. |
-| `search_engines.py` | Optional Bing v7, Brave Search and SearXNG JSON clients plus `build_search_clients`. Each engine is disabled per-scan on quota/auth/rate errors. |
+| `google_web.py` | Direct Google query client (no API key): layered HTTP (browser headers, consent cookies, optional curl_cffi impersonation) and optional Playwright browser fallback/headful captcha solving. Parses classic/modern Google HTML and detects JS wall / captcha / consent / rate-limit blocks; blocked pages raise an error instead of looking empty. |
+| `search_engines.py` | Search client builder: direct Google (enabled by default), optional Google CSE, Bing v7, Brave Search, SearXNG. Each engine is disabled per-scan on quota/auth/rate/block errors. |
 | `suggest.py` | Smart target-specific dork suggestions from brand, TLD/language, inventory technology/path signals and catalog relevance scoring. |
 | `scoring.py` | Effective severity and priority score/label combining dork severity, validation verdict, confidence, exposure kind and liveness. |
 | `monitor.py` | Scan-to-scan diff: added/removed/changed URLs, content hash/status/verdict/severity changes and important-change summary. |
@@ -54,17 +56,15 @@ Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py) → c
 | `report.py` | Report data (severity/priority, changes) and exports: JSON, JSONL, CSV, TXT, Markdown, self-contained HTML with filters/changes/developer credit, plus SARIF via `sarif.py`. |
 | `dorks/` | 377 built-in dorks in 23 categories, catalog with profiles (quick = 15 URL-discoverable dorks), custom files, GHDB cache/update. |
 
-## 3. Why scrapers were removed
+## 3. Direct Google and keyless target research
 
-Live testing from shared/data-center IPs consistently showed:
+Earlier versions relied on multi-engine scraping, which produced mostly `blocked`/`rate limited` noise from shared/data-center IPs. DorkHit 2.0 moved to keyless URL/archive discovery plus local dork matching, and 2.2 adds **direct Google querying** back as a first-class, honest client:
 
-- Google direct search → 429 `/sorry/` captcha wall.
-- DuckDuckGo → timeout / 202 anomaly wall.
-- Bing → empty RSS for `site:` queries, poisoned unrelated RSS for dorks, JS-only HTML without organic results.
-- Brave → 429, Mojeek → captcha/403, Yahoo → HTTP 500, SearXNG public instances → 429/challenge/empty.
-- Common Crawl index → repeated 504 gateway timeouts.
-
-Keeping those engines only produced `blocked`/`rate limited` noise and zero-result scans. The working keyless path is URL/archive discovery plus local dork matching.
+- `google_web.py` queries Google directly without an API key (HTTP with consent cookies + optional curl_cffi TLS impersonation, then optional Playwright browser fallback or a visible browser for manual captcha solving).
+- Classic and modern Google HTML result markup and `/url?q=` / `/goto?url=` redirects are parsed; external result URLs are deduplicated and normalized.
+- JS walls, captcha/unusual-traffic pages, consent walls, unsupported browsers and rate limits are detected and reported as engine errors, never as empty results. The engine is disabled for the rest of the scan after a persistent block.
+- Optional Google CSE, Bing, Brave and SearXNG API clients remain available for reliable/residential-IP coverage and are configured in `keys.*` / `search.*`.
+- Keyless URLScan, Wayback and live discovery continue to work independently when direct Google is blocked or disabled (`--no-google-web` / `search.google_web=false`).
 
 ## 4. Known limits
 
@@ -73,6 +73,7 @@ Keeping those engines only produced `blocked`/`rate limited` noise and zero-resu
 - **Live discovery** is limited to robots.txt, sitemaps (up to 5) and one level of homepage links.
 - **Content-only dorks** (`intext:` / body matches) are evaluated against indexed titles/snippets and live metadata; configure Google CSE, Bing, Brave or SearXNG for live full-text web search.
 - **Verification** uses the first 128 KB of each response and is conservative. Structural findings are always prioritized over content-only matches; `unknown`/unverified results are not treated as confirmed exposures.
-- **Search APIs** are optional and quota-limited; a quota/auth error disables only that engine for the rest of the scan while keyless discovery continues.
-- **Plugins** execute local Python code with your privileges; only load plugins you trust. A `probable` finding needs manual review; `confirmed` proves the exposure signature exists, not exploitability.
+- **Search clients** are optional and quota-limited. Direct Google can hit JS/captcha walls on data-center IPs; blocks disable it for the rest of the scan and are reported as warnings, never as "not found". Install the optional browser extra (`pip install -e ".[browser]"`) or configure API keys / residential proxy for better coverage.
+- **Plugins** execute local Python code with your privileges; only load plugins you trust.
+- **Validation** is conservative: a `probable` finding needs manual review; `confirmed` proves the exposure signature exists, not exploitability.
 - **CVE verification** proves an ID exists in NVD and its exploitation signals; it does not prove a scanned site runs vulnerable software.

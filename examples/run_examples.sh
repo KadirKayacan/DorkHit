@@ -22,7 +22,9 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 "$DORKHIT" scan -t example.com -t example.org --workers 4
 "$DORKHIT" scan --target-file recon.json --profile quick
 
-# Target-scoped dork queries (no API key needed)
+# Direct Google queries and target-scoped dorks (no API key needed)
+"$DORKHIT" google 'site:example.com ext:env'
+"$DORKHIT" google '"index of" "parent directory"' --limit-queries 1
 "$DORKHIT" search 'site:example.com ext:env'
 "$DORKHIT" search 'site:example.com inurl:login' --verify
 

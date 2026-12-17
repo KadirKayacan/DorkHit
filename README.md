@@ -1,20 +1,20 @@
 # DorkHit
 
-**Target dorking and exposure discovery — no search-engine scraping, no API key required.**
+**Target dorking and exposure discovery — direct Google queries, no API key required.**
 
-Developer: **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `2.1.0` · MIT License
+Developer: **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `2.2.0` · MIT License
 
-DorkHit researches a target on your behalf: it builds a URL inventory from public indexes and the target's own robots.txt, sitemaps and homepage, evaluates dork expressions locally against that inventory, verifies matched URLs over HTTP with content-aware classification, scores and prioritises findings, tracks exposure changes over time, and exports reports including SARIF 2.1.0. Optional search APIs (Google CSE, Bing, Brave, SearXNG) broaden coverage and enable global queries; a local plugin system adds custom dorks and discovery sources.
+DorkHit researches a target on your behalf: it builds a URL inventory from public indexes and the target's own robots.txt, sitemaps and homepage, queries **Google directly by default** (no API key), evaluates dork expressions locally against the inventory, verifies matched URLs over HTTP with content-aware classification, scores and prioritises findings, tracks exposure changes over time, and exports reports including SARIF 2.1.0. Optional search APIs (Google CSE, Bing, Brave, SearXNG) broaden coverage; a local plugin system adds custom dorks and discovery sources.
 
-Every human-readable output ends with `DorkHit v2.1.0 · developed by @kadirkayacan`.
+Every human-readable output ends with `DorkHit v2.2.0 · developed by @kadirkayacan`.
 
 ---
 
 ## Why this design
 
-Scraping Google, DuckDuckGo, Bing, Brave or SearXNG from scripts is unreliable: data-center and shared IPs are constantly blocked, rate-limited, captcha-walled or served poisoned results. DorkHit 2.x removes those scrapers instead of showing endless `blocked` / `rate limited` errors.
+Search engines aggressively challenge scripted access from shared/data-center IPs with JavaScript interstitials, captchas and consent walls. DorkHit therefore combines reliable target research with a **direct Google client** that detects those walls honestly (never treating a block as "0 results"), supports optional `curl_cffi` TLS impersonation and an optional Playwright browser fallback (including a visible browser to solve a captcha). Optional APIs (Google CSE, Bing, Brave, SearXNG) add broader coverage when available.
 
-What actually works reliably without keys is **target research**:
+The reliable keyless core is **target research**:
 
 - **URLScan.io index** — recent public scans of the target, plus targeted filename queries derived from each dork (`inurl:login`, `ext:env`, ...).
 - **Wayback Machine CDX** — archived URLs of the target (up to 2,000 unique URLs per scan).
@@ -22,7 +22,8 @@ What actually works reliably without keys is **target research**:
 - **Local dork matching** — the discovered URL inventory is matched against the dork queries using site, ext/filetype, inurl, intitle, intext, inanchor, before/after, phrases, negation, implicit AND, `|` OR and parentheses.
 - **Content-based verification (on by default)** — matched URLs are fetched once (read-only, first 128 KB) and classified with the matched dork terms, response signatures and soft-404/block detection as `CONFIRMED`, `PROBABLE`, `INFO`, `NOT CONFIRMED` or `ERROR`.
 - **Prioritisation** — each result gets an effective severity and a 0–100 priority score from dork severity, validation verdict, confidence and exposure type.
-- **Optional search APIs** — add Google CSE, Bing, Brave or a SearXNG endpoint to broaden target scans and enable global web search.
+- **Direct Google (default on)** — `dorkhit google 'query'` / `dorkhit search 'query'` / scans query Google directly without API keys, with JS-wall/captcha detection and optional browser fallback.
+- **Optional search APIs** — add Google CSE, Bing, Brave or a SearXNG endpoint to broaden target scans and add alternative global search.
 - **Continuous monitoring** — snapshot comparisons show added, removed and changed findings over time.
 - **SARIF 2.1.0** — export findings into security tooling and code-scanning dashboards.
 - **Plugins** — drop Python files into `~/.dorkhit/plugins/` to add dorks and URL discovery sources.
@@ -48,7 +49,8 @@ ln -sf /opt/DorkHit/bin/dorkhit ~/.local/bin/dorkhit   # `dorkhit` works from an
 | Command | Purpose |
 |---|---|
 | `scan <target>` | Target scan. Discovers URLs for the target, matches dorks locally, verifies content, scores findings and writes reports. Default profile: `quick` (15 URL-focused dorks). |
-| `search <query>` | Run dork queries. Queries with `site:example.com` use keyless target discovery; global queries use a configured search API. |
+| `google <query>` | Run dork queries directly on Google (live web search; no API key required). Same options as `search`. |
+| `search <query>` | Run dork queries. Queries with `site:example.com` use keyless target discovery plus direct Google; global queries use direct Google / configured search APIs. |
 | `suggest <target>` | Smart target-specific dork suggestions from brand, TLD/language, optional `--discover` inventory technology/paths and catalog relevance. |
 | `monitor <target>` | Run a scan and diff results against the previous completed scan for the same target. `--fail-on-new` exits 2 on important new/changed findings. |
 | `diff <old> [new]` | Compare two stored scans: added, removed and changed findings. |
@@ -75,10 +77,12 @@ dorkhit scan -t example.com -t example.org --workers 4
 dorkhit scan --target-file recon.json --profile quick   # scan hosts from recon JSON
 dorkhit scan --resume last                              # resume an interrupted scan
 
-# Dork queries
-dorkhit search 'site:example.com inurl:login'           # keyless target discovery
+# Direct Google queries (no API key)
+dorkhit google 'site:example.com ext:env'
+dorkhit google '"index of" "parent directory"' --limit-queries 1
+dorkhit search 'site:example.com inurl:login'           # target discovery + direct Google
 dorkhit search 'site:example.com ext:env | ext:sql'
-dorkhit search 'intitle:"index of" "parent directory"'  # global: requires a search API
+dorkhit search 'intitle:"index of" "parent directory"'  # global query via direct Google or search API
 
 # Smart suggestions
 dorkhit suggest example.com
@@ -117,7 +121,7 @@ dorkhit dorks list --profile quick --limit 20
 dorkhit doctor
 ```
 
-Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`, `-q/--extra-query`, `--exclude-domain`, `--suggest/--no-suggest`, `--plugin PATH`, `--limit`, `--limit-queries`, `--workers`, `--timeout`, `--verify/--no-verify`, `--resume`, `-o/--output-dir`, `--formats` (includes `sarif`), `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
+Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`, `-q/--extra-query`, `--exclude-domain`, `--suggest/--no-suggest`, `--plugin PATH`, `--google-web/--no-google-web`, `--limit`, `--limit-queries`, `--workers`, `--timeout`, `--verify/--no-verify`, `--resume`, `-o/--output-dir`, `--formats` (includes `sarif`), `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
 
 ---
 
@@ -131,14 +135,29 @@ Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`
    - **Plugin sources** — any source registered by a local plugin (name shows in inventory source counts).
    All entries are scoped to the target domain (subdomains included) and merged by canonical URL.
 3. **Local dork matching** — every query is evaluated against the inventory with full operator semantics. Queries needing page content (`intext:` / page body) match archived titles/snippets or live discovery metadata.
-4. **Optional search APIs** — every enabled search API (Google CSE, Bing, Brave, SearXNG) is queried per dork and results are merged/deduped. Quota/forbidden/rate-limit errors disable only that engine for the rest of the scan with an event; other engines and keyless discovery continue.
+4. **Search clients** — direct Google (`google_web`) is enabled by default; optional Google CSE, Bing, Brave and SearXNG clients are added when configured. Every enabled client is queried per dork and results are merged/deduped. Quota/forbidden/rate-limit/captcha/JS-wall errors disable only that engine for the rest of the scan with an event; other engines and keyless discovery continue. Blocked Google pages raise an error (never "0 results").
 5. **Content-based verification** — `--verify` is on by default. Matched URLs are fetched concurrently (up to `verify_limit`, default 80), the response body is hashed (SHA-256) for change tracking, and `assess_exposure` combines file/URL kind, content signatures, header evidence, soft-404/block detection and the matched dork's expected terms. Secret values are never printed or stored in evidence.
 6. **Scoring and prioritisation** — effective severity (low/medium/high/critical) and priority score (0–100) combine dork severity, verdict, confidence, exposure type and HTTP liveness. Scan results are ordered by priority.
 7. **Storage, change tracking and reports** — SQLite (`~/.dorkhit/dorkhit.db`) plus automatic reports in `~/.dorkhit/reports/scan-N/`. With `monitor`/`--compare`, added/removed/changed findings are included in terminal, JSON, Markdown and HTML reports.
 
 A scan no longer depends on search-engine access: if Wayback is temporarily unavailable, URLScan + live discovery still run, and the summary reports the inventory per source clearly.
 
-### Optional search API setup (broader discovery and global queries)
+### Direct Google querying (default, no API key)
+
+```bash
+dorkhit google 'site:example.com ext:env'
+dorkhit search 'intitle:"index of" "parent directory"'
+dorkhit scan example.com --google-web     # on by default; --no-google-web disables it
+```
+
+Direct Google tries HTTP first (browser headers, consent cookies, optional `curl_cffi` Chrome TLS impersonation) and falls back to Playwright when installed. If Google shows a captcha/JS wall:
+- Install the optional browser extra: `pip install -e ".[browser]" && playwright install chromium` (or use a visible browser with `search.google_headless=false` to solve the captcha manually).
+- Use `DORKHIT_BROWSER_EXECUTABLE` / `search.google_browser_executable` to point at Chrome/Chromium.
+- From data-center IPs, try a residential proxy/VPN or configure Google CSE/Bing/Brave/SearXNG keys below.
+
+Useful settings: `search.google_web` (true), `search.google_tld` (com), `search.google_lang` (en), `search.google_country` (""), `search.google_delay` (1.5s), `search.google_browser` (`auto|playwright|off`), `search.google_headless` (true), `search.google_impersonate` (true), `search.google_profile`, `search.google_browser_executable`.
+
+### Optional search API setup (broader discovery and alternate global queries)
 
 Google CSE:
 
@@ -170,7 +189,7 @@ dorkhit config set search.searx_url=http://127.0.0.1:8080
 # or export SEARX_URL / SEARX_API_KEY
 ```
 
-Search APIs are optional. Without any key, target-scoped `scan` and `search 'site:domain ...'` work normally. Global `search` without a `site:` filter explains how to configure one, and `dorkhit doctor` shows which engines are enabled.
+Search APIs are optional. Direct Google works without any key (with browser fallback if needed); if you disable it with `search.google_web=false` / `--no-google-web` and no API keys are configured, global `search` explains how to enable one and `dorkhit doctor` shows which clients are enabled.
 
 ---
 
@@ -247,7 +266,7 @@ dorkhit scan example.com --formats html,json,sarif -o out/
 dorkhit report last --formats all -o out/    # includes scan-N-results.sarif
 ```
 
-The SARIF log contains schema `https://json.schemastore.org/sarif-2.1.0.json`, tool driver `DorkHit v2.1.0`, one rule per validation kind, results with `ruleId`, level/kind mapped from verdict/severity, physical location URI, URL hash fingerprint, message with hidden-secret evidence, and properties (severity, priority, verdict, confidence, HTTP status, sources, dork query).
+The SARIF log contains schema `https://json.schemastore.org/sarif-2.1.0.json`, tool driver `DorkHit v2.2.0`, one rule per validation kind, results with `ruleId`, level/kind mapped from verdict/severity, physical location URI, URL hash fingerprint, message with hidden-secret evidence, and properties (severity, priority, verdict, confidence, HTTP status, sources, dork query).
 
 ---
 
@@ -357,7 +376,7 @@ Config: `~/.dorkhit/config.toml` (`dorkhit config show` masks secrets). Environm
 | `VIRUSTOTAL_API_KEY`, `OTX_API_KEY` | Keyed subdomain sources for recon |
 | `NVD_API_KEY` | Higher NVD rate limit for CVE verification |
 
-Main settings: `general.timeout` (15), `general.workers` (3), `general.limit_per_query` (50), `general.verify` (true), `general.verify_limit` (80), `general.auto_report` (true), `general.insecure` (false), `general.suggest` (false), `general.suggest_limit` (10), `keys.*`, `search.searx_url`, `search.searx_api_key`, `search.bing_market` (`en-US`), `search.brave_country` (`us`), `plugins.paths` (list), `output.report_formats`. See [`examples/config.toml`](examples/config.toml).
+Main settings: `general.timeout` (15), `general.workers` (3), `general.limit_per_query` (50), `general.verify` (true), `general.verify_limit` (80), `general.auto_report` (true), `general.insecure` (false), `general.suggest` (false), `general.suggest_limit` (10), `keys.*`, `search.google_web` (true), `search.google_tld` (`com`), `search.google_lang` (`en`), `search.google_country` (`""`), `search.google_delay` (1.5), `search.google_browser` (`auto`), `search.google_headless` (true), `search.google_impersonate` (true), `search.google_profile`, `search.google_browser_executable`, `search.searx_url`, `search.searx_api_key`, `search.bing_market` (`en-US`), `search.brave_country` (`us`), `plugins.paths` (list), `output.report_formats`. See [`examples/config.toml`](examples/config.toml).
 
 ---
 
@@ -370,7 +389,8 @@ dorkhit/
 ├── discovery.py    # URL inventory: URLScan (base + targeted), Wayback CDX, live robots/sitemap/homepage + plugin sources
 ├── matching.py     # dork expression matcher (AND/OR/parens, site/ext/inurl/intitle/intext/...)
 ├── google_cse.py   # optional Google Programmable Search client
-├── search_engines.py # optional Bing, Brave, SearXNG clients + search client builder
+├── google_web.py   # direct Google client (HTTP + optional curl_cffi + Playwright browser fallback)
+├── search_engines.py # search client builder: direct Google + optional Google CSE/Bing/Brave/SearXNG
 ├── suggest.py      # smart target-specific dork suggestions (brand/TLD/inventory/catalog)
 ├── scanner.py      # inventory discovery, local matching, search API merge, verification, scoring, monitor baseline
 ├── storage.py      # SQLite: scans / queries / results / events + previous-scan lookup
@@ -401,10 +421,10 @@ cd /opt/DorkHit
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```
 
-114 network-free tests cover dork tokenization/validation/scoping, matching, URL inventory parsing (URLScan, Wayback CDX, robots/sitemaps/homepage), search API clients (mocked Google/Bing/Brave/SearXNG), smart suggestions, scanner matching/dedupe/verification/resume/reports, content verification signatures/query relevance/soft-404 precedence, severity/priority scoring, SARIF, change tracking/diff/monitor reports, plugin loading/catalog/discovery/error isolation, storage/export/XSS escaping, catalog/GHDB/custom files, subdomain sources/DoH/brute-force/takeover, CVE verification (mocked NVD/KEV/EPSS + cache), and CLI commands.
+117 network-free tests cover dork tokenization/validation/scoping, matching, URL inventory parsing (URLScan, Wayback CDX, robots/sitemaps/homepage), search API clients (mocked Google CSE/Bing/Brave/SearXNG), direct Google HTTP/parser/block detection/browser fallback, smart suggestions, scanner matching/dedupe/verification/resume/reports, content verification signatures/query relevance/soft-404 precedence, severity/priority scoring, SARIF, change tracking/diff/monitor reports, plugin loading/catalog/discovery/error isolation, storage/export/XSS escaping, catalog/GHDB/custom files, subdomain sources/DoH/brute-force/takeover, CVE verification (mocked NVD/KEV/EPSS + cache), and CLI commands.
 
 ---
 
 ## Legal and ethical notice
 
-DorkHit is for OSINT, security auditing of assets you own or are authorised to test, and legitimate research. Respect search engine and archive API terms and rate limits. You are responsible for complying with applicable laws (KVKK, GDPR, etc.). DorkHit does not bypass access controls; it queries public indexes, public archives, official APIs and publicly reachable URLs.
+DorkHit is for OSINT, security auditing of assets you own or are authorised to test, and legitimate research. Respect search engine and archive API terms and rate limits. You are responsible for complying with applicable laws (KVKK, GDPR, etc.). DorkHit does not bypass access controls; it queries public indexes, public archives, Google/direct search pages, official APIs and publicly reachable URLs. Respect Google's terms and rate limits; do not use it to attack or overload search services.

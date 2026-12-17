@@ -41,6 +41,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "auto_report": True,
     "exclude_domains": [],
     "monitor_baseline": None,
+    "google_web": None,
 }
 
 
@@ -71,7 +72,12 @@ class Scanner:
                 GoogleCSEClient(config),
             )
         elif cse is not None:
-            extras = [c for c in build_search_clients(config) if str(getattr(c, "name", "")) != "google"]
+            # Explicit client injection (tests/embedding) controls the Google path;
+            # still honor separately configured optional APIs.
+            extras = [
+                c for c in build_search_clients(config)
+                if str(getattr(c, "name", "")) not in ("google", "google_web")
+            ]
             self.search_clients = [c for c in [cse, *extras] if getattr(c, "enabled", False)] or [cse]
             self.cse = cse
         else:
@@ -82,7 +88,6 @@ class Scanner:
         self._engine_disabled: dict[str, str] = {}
         self._cse_disabled = False
         self._cse_disabled_reason = ""
-        self._engine_disabled = {}
 
     @property
     def search_enabled(self) -> bool:
@@ -199,6 +204,17 @@ class Scanner:
         new_results = 0
         self._cse_disabled = False
         self._cse_disabled_reason = ""
+        self._engine_disabled = {}
+        google_web_pref = opts.get("google_web")
+        if google_web_pref is not None:
+            from .google_web import GoogleWebClient
+            existing = [c for c in self.search_clients if str(getattr(c, "name", "")) != "google_web"]
+            if bool(google_web_pref):
+                client = GoogleWebClient(self.config, enabled_override=True)
+                insert_at = 1 if existing and str(getattr(existing[0], "name", "")) == "google" else 0
+                self.search_clients = existing[:insert_at] + [client] + existing[insert_at:]
+            else:
+                self.search_clients = existing
 
         discovered: DiscoveryResult | None = None
         if resume_scan_id is not None:
@@ -448,7 +464,9 @@ class Scanner:
                     low_message = message.lower()
                     if any(token in low_message for token in (
                         "quota", "forbidden", "not configured", "unauthorized", "rate limited",
-                        "invalid api key", "insufficient",
+                        "invalid api key", "insufficient", "captcha", "unusual traffic",
+                        "javascript", "js wall", "consent", "blocked", "challenge",
+                        "unparseable", "browser unavailable", "layout", "network error",
                     )):
                         with self._cse_lock:
                             self._engine_disabled[engine_name] = message

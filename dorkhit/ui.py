@@ -351,13 +351,26 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
         top = " · ".join(f"{name} {count}" for name, count in list(engines.items())[:8])
         _line(console, ("Found via: ", "dim"), (_fit(top, width - 10), ""))
 
+    query_errors = [
+        f"{q.get('query', '')[:48]} → {q.get('error')}"
+        for q in (data.get("queries") or []) if q.get("error")
+    ]
+    if query_errors:
+        _line(console, ("Warnings: ", "yellow"), (_fit("; ".join(query_errors[:3]), width - 10), "yellow"))
+
     if stats.get("unique_results", 0) == 0:
+        target_text = str(scan.get("target") or "")
         if inventory and int(inventory.get("size", 0)) > 0:
             hint = (f"No matching URLs found among {inventory.get('size')} discovered target URLs. "
-                    "Try --profile full, add -q/--extra-query, or configure Google CSE keys (see 'dorkhit doctor').")
+                    "Try --profile full, add -q/--extra-query, enable --google-web, or configure search API keys.")
+        elif not target_text:
+            hint = ("No results returned by the search client(s). If direct Google was blocked "
+                    "(captcha/JavaScript wall), install the browser extra "
+                    "(pip install 'dorkhit[browser]' && playwright install chromium), use a residential proxy/VPN, "
+                    "or configure Google CSE / Bing / Brave / SearXNG keys (see 'dorkhit doctor').")
         else:
-            hint = ("No public URLs were discovered for this target (URLScan, Wayback and live sources returned no data). "
-                    "Check the domain or try again later.")
+            hint = ("No public URLs were discovered for this target (URLScan, Wayback, live sources and search "
+                    "clients returned no data). Check the domain or try again later.")
         _line(console, (_fit(hint, width), "yellow"))
 
     changes = stats.get("changes") or {}

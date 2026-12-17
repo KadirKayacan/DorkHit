@@ -193,10 +193,18 @@ print(sid)
         self.assertEqual([p["target"] for p in payload], ["example.com", "www.example.com", "api.example.com"])
 
     def test_global_search_without_keys_explains_requirement(self):
+        # Direct Google is enabled by default; when disabled and no API keys exist,
+        # the command explains how to enable search.
+        self.ws.mkdir(parents=True, exist_ok=True)
+        (self.ws / "config.toml").write_text("[search]\ngoogle_web = false\n", encoding="utf-8")
         res = run_cli(["search", 'intitle:"index of" "parent directory"'], self.ws)
         self.assertEqual(res.returncode, 2)
-        self.assertIn("Google CSE keys", res.stdout)
-        self.assertIn("site:example.com", res.stdout)
+        self.assertIn("Direct Google search is disabled", res.stdout)
+        self.assertIn("keys.google_api_key", res.stdout)
+        self.assertIn("search.google_web", res.stdout)
+        res = run_cli(["google", "--help"], self.ws)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("directly on Google", res.stdout)
 
     def test_recon_help(self):
         res = run_cli(["recon", "--help"], self.ws)
