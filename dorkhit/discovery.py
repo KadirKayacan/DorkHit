@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import html
+import inspect
 import json
 import re
 import time
@@ -31,8 +32,12 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 _LOC_RE = re.compile(r"<loc>\s*(.*?)\s*</loc>", re.I | re.S)
 _SITEMAP_RE = re.compile(r"^\s*sitemap\s*:\s*(\S+)", re.I | re.M)
 _ROBOTS_ENTRY_RE = re.compile(r"<loc>", re.I)
-MAX_WAYBACK_URLS = 2000
+DEFAULT_WAYBACK_LIMIT = 10000
+DEFAULT_WAYBACK_PAGE_SIZE = 1000
+DEFAULT_WAYBACK_MAX_PAGES = 10
+MAX_WAYBACK_URLS = DEFAULT_WAYBACK_LIMIT
 MAX_LIVE_URLS = 1500
+COMMONCRAWL_COLLINFO_URL = "https://index.commoncrawl.org/collinfo.json"
 MAX_HOMEPAGE_LINKS = 500
 MAX_SITEMAPS = 5
 URLSCAN_TERM_BATCH = 5
@@ -271,62 +276,242 @@ def parse_wayback_cdx(text: str) -> list[dict[str, str]]:
     return out
 
 
-def discover_wayback(target: str, timeout: float = 15.0) -> list[SearchResult]:
+def _wayback_resume_key(text: str) -> str:
+    """Extracts the CDX resumeKey from a JSON response when showResumeKey=true."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return ""
+    if not isinstance(data, list) or not data:
+        return ""
+    last = data[-1]
+    if isinstance(last, list) and len(last) == 1 and isinstance(last[0], str) and last[0]:
+        candidate = last[0]
+        if "://" not in candidate and not candidate.startswith(("com,", "org,", "net,")):
+            return candidate
+    return ""
+
+
+def discover_wayback(target: str, timeout: float = 15.0, *, limit: int | None = None,
+                     page_size: int | None = None, max_pages: int | None = None,
+                     budget: float | None = None) -> list[SearchResult]:
+    """Fetches archived target URLs via paginated Wayback CDX API.
+
+    The old 2,000 URL cap is replaced by configurable pagination using CDX
+    ``showResumeKey`` so large targets can yield up to ``sources.wayback_limit``
+    unique URLs (default 10,000) within the configured time budget.
+    """
     domain = normalize_domain(target)
     if not domain:
         return []
-    params: list[tuple[str, str]] = [
-        ("url", f"{domain}/*"),
-        ("output", "json"),
-        ("fl", "original,timestamp,mimetype,statuscode"),
-        ("collapse", "urlkey"),
-        ("filter", "statuscode:200"),
-        ("limit", str(MAX_WAYBACK_URLS)),
-    ]
-    response = requests.get(
-        "https://web.archive.org/cdx/search/cdx",
-        params=params,
-        headers=_headers({"Accept": "application/json"}),
-        timeout=min(max(timeout, 6.0), 8.0),
-    )
-    if response.status_code in (429, 503, 504):
-        raise RuntimeError(f"temporarily unavailable (HTTP {response.status_code})")
-    if response.status_code != 200:
-        raise RuntimeError(f"HTTP {response.status_code}")
-
+    limit = max(1, int(limit if limit is not None else DEFAULT_WAYBACK_LIMIT))
+    page_size = max(1, int(page_size if page_size is not None else DEFAULT_WAYBACK_PAGE_SIZE))
+    max_pages = max(1, int(max_pages if max_pages is not None else DEFAULT_WAYBACK_MAX_PAGES))
+    budget = max(5.0, float(budget if budget is not None else 45.0))
+    deadline = time.monotonic() + budget
     entries: list[SearchResult] = []
     seen: set[str] = set()
-    for row in parse_wayback_cdx(response.text):
-        original = str(row.get("original") or row.get("url") or "").strip()
-        if not _valid_url(original, domain):
+    resume_key = ""
+    pages = 0
+    errors: list[str] = []
+    while pages < max_pages and len(entries) < limit and time.monotonic() < deadline:
+        remaining = limit - len(entries)
+        chunk = min(page_size, remaining)
+        params: list[tuple[str, str]] = [
+            ("url", f"{domain}/*"),
+            ("output", "json"),
+            ("fl", "original,timestamp,mimetype,statuscode"),
+            ("collapse", "urlkey"),
+            ("filter", "statuscode:200"),
+            ("limit", str(chunk)),
+            ("showResumeKey", "true"),
+        ]
+        if resume_key:
+            params.append(("resumeKey", resume_key))
+        req_timeout = max(2.0, min(max(timeout, 6.0), 8.0, max(2.0, deadline - time.monotonic())))
+        try:
+            response = requests.get(
+                "https://web.archive.org/cdx/search/cdx",
+                params=params,
+                headers=_headers({"Accept": "application/json"}),
+                timeout=req_timeout,
+            )
+        except requests.RequestException as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+            break
+        if response.status_code in (429, 503, 504):
+            errors.append(f"temporarily unavailable (HTTP {response.status_code})")
+            break
+        if response.status_code != 200:
+            errors.append(f"HTTP {response.status_code}")
+            break
+        pages += 1
+        text = response.text or ""
+        next_key = _wayback_resume_key(text)
+        page_rows = parse_wayback_cdx(text)
+        added = 0
+        for row in page_rows:
+            original = str(row.get("original") or row.get("url") or "").strip()
+            if not _valid_url(original, domain):
+                continue
+            canonical = canonicalize_url(original) or original
+            if canonical in seen:
+                continue
+            seen.add(canonical)
+            ts = str(row.get("timestamp") or "")
+            mime = str(row.get("mimetype") or "")
+            date_text = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 else ts
+            snippet = " · ".join(p for p in ("Wayback archive", date_text, mime) if p)
+            entries.append(SearchResult(
+                url=original,
+                title="",
+                snippet=snippet,
+                engine="wayback",
+                archive_url=f"https://web.archive.org/web/{ts}/{original}" if ts else "",
+                is_archive=True,
+                metadata={
+                    "source_kind": "archive",
+                    "discovery": "wayback",
+                    "timestamp": ts,
+                    "mime": mime,
+                    "statuscode": str(row.get("statuscode") or "200"),
+                },
+            ))
+            added += 1
+            if len(entries) >= limit:
+                break
+        if not added and not next_key:
+            break
+        if not next_key or next_key == resume_key:
+            break
+        resume_key = next_key
+    if not entries and errors:
+        raise RuntimeError(errors[0])
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# Common Crawl index
+# ---------------------------------------------------------------------------
+def _parse_commoncrawl_lines(text: str, domain: str, collection: str = "") -> list[SearchResult]:
+    entries: list[SearchResult] = []
+    seen: set[str] = set()
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
             continue
-        canonical = canonicalize_url(original) or original
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        raw_url = str(item.get("url") or item.get("original") or "").strip()
+        if not _valid_url(raw_url, domain):
+            continue
+        canonical = canonicalize_url(raw_url) or raw_url
         if canonical in seen:
             continue
         seen.add(canonical)
-        ts = str(row.get("timestamp") or "")
-        mime = str(row.get("mimetype") or "")
+        ts = str(item.get("timestamp") or "")
+        mime = str(item.get("mime") or item.get("mime-detected") or "")
         date_text = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 else ts
-        snippet = " · ".join(p for p in ("Wayback archive", date_text, mime) if p)
+        snippet = " · ".join(p for p in ("Common Crawl", collection, date_text, mime) if p)
         entries.append(SearchResult(
-            url=original,
+            url=raw_url,
             title="",
             snippet=snippet,
-            engine="wayback",
-            archive_url=f"https://web.archive.org/web/{ts}/{original}" if ts else "",
+            engine="commoncrawl",
             is_archive=True,
             metadata={
-                "source_kind": "archive",
-                "discovery": "wayback",
+                "source_kind": "index",
+                "discovery": "commoncrawl",
+                "collection": collection,
                 "timestamp": ts,
                 "mime": mime,
-                "statuscode": str(row.get("statuscode") or "200"),
+                "statuscode": str(item.get("status") or "200"),
+                "warc_filename": item.get("filename") or "",
+                "warc_offset": item.get("offset") or "",
+                "warc_length": item.get("length") or "",
             },
         ))
-        if len(entries) >= MAX_WAYBACK_URLS:
-            break
     return entries
 
+
+def discover_commoncrawl(target: str, timeout: float = 12.0, *, limit: int | None = None,
+                         indexes: int | None = None, budget: float | None = None) -> list[SearchResult]:
+    """Discovers target URLs from recent Common Crawl CDX indexes (fail-independent)."""
+    domain = normalize_domain(target)
+    if not domain:
+        return []
+    limit = max(1, int(limit if limit is not None else 3000))
+    indexes = max(1, int(indexes if indexes is not None else 2))
+    budget = max(4.0, float(budget if budget is not None else 25.0))
+    started = time.monotonic()
+    deadline = started + budget
+    try:
+        coll_response = requests.get(
+            COMMONCRAWL_COLLINFO_URL,
+            headers=_headers({"Accept": "application/json"}),
+            timeout=min(max(timeout, 4.0), 8.0, max(2.0, deadline - time.monotonic())),
+        )
+    except requests.RequestException as exc:
+        raise RuntimeError(f"Common Crawl collinfo network error: {type(exc).__name__}") from exc
+    if coll_response.status_code != 200:
+        raise RuntimeError(f"Common Crawl collinfo HTTP {coll_response.status_code}")
+    try:
+        collections = coll_response.json()
+    except ValueError as exc:
+        raise RuntimeError("Common Crawl collinfo invalid JSON") from exc
+    if not isinstance(collections, list) or not collections:
+        raise RuntimeError("Common Crawl collinfo returned no collections")
+    merged: dict[str, SearchResult] = {}
+    failures = 0
+    for collection in collections[:indexes]:
+        if time.monotonic() >= deadline or len(merged) >= limit:
+            break
+        if not isinstance(collection, dict):
+            continue
+        coll_id = str(collection.get("id") or "")
+        api_url = str(collection.get("cdx-api") or (f"https://index.commoncrawl.org/{coll_id}-index" if coll_id else ""))
+        if not api_url:
+            continue
+        remaining = max(1, limit - len(merged))
+        params = {
+            "url": f"{domain}/*",
+            "output": "json",
+            "filter": "status:200",
+            "limit": str(remaining),
+        }
+        try:
+            response = requests.get(
+                api_url, params=params, headers=_headers({"Accept": "application/json"}),
+                timeout=max(2.0, min(max(timeout, 5.0), 15.0, max(2.0, deadline - time.monotonic()))),
+            )
+        except requests.RequestException:
+            failures += 1
+            continue
+        if response.status_code != 200:
+            failures += 1
+            continue
+        try:
+            page_entries = _parse_commoncrawl_lines(response.text or "", domain, coll_id)
+        except Exception:
+            failures += 1
+            continue
+        if not page_entries:
+            continue
+        for entry in page_entries:
+            key = entry.canonical_url or entry.url
+            if key not in merged:
+                merged[key] = entry
+            else:
+                merged[key].merge_from(entry)
+            if len(merged) >= limit:
+                break
+    if not merged and failures and failures >= min(indexes, len(collections)):
+        raise RuntimeError("Common Crawl indexes unavailable")
+    return list(merged.values())
 
 # ---------------------------------------------------------------------------
 # Live target discovery: robots.txt, sitemaps, homepage links
@@ -530,10 +715,40 @@ def discover_inventory(target: str, config: Config | None = None, *, timeout: fl
     if plugin_manager is None:
         plugin_manager = load_plugins(config) if config is not None else PluginManager()
 
+    wayback_limit = int((config.get("sources.wayback_limit", DEFAULT_WAYBACK_LIMIT) if config else DEFAULT_WAYBACK_LIMIT) or DEFAULT_WAYBACK_LIMIT)
+    wayback_page_size = int((config.get("sources.wayback_page_size", DEFAULT_WAYBACK_PAGE_SIZE) if config else DEFAULT_WAYBACK_PAGE_SIZE) or DEFAULT_WAYBACK_PAGE_SIZE)
+    wayback_max_pages = int((config.get("sources.wayback_max_pages", DEFAULT_WAYBACK_MAX_PAGES) if config else DEFAULT_WAYBACK_MAX_PAGES) or DEFAULT_WAYBACK_MAX_PAGES)
+    wayback_budget = float((config.get("sources.wayback_budget", 45) if config else 45) or 45)
+    cc_limit = int((config.get("sources.commoncrawl_limit", 3000) if config else 3000) or 3000)
+    cc_indexes = int((config.get("sources.commoncrawl_indexes", 2) if config else 2) or 2)
+    cc_budget = float((config.get("sources.commoncrawl_budget", 25) if config else 25) or 25)
+
+    def _call_source_fn(fn: Callable[..., list[SearchResult]], kwargs: dict[str, Any]) -> list[SearchResult]:
+        try:
+            return fn(domain, **kwargs)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc).lower():
+                raise
+            # Mocks/older wrappers may only accept (target, timeout=...).
+            return fn(domain, timeout=kwargs.get("timeout", timeout))
+
+    def _wayback_call() -> list[SearchResult]:
+        return _call_source_fn(discover_wayback, {
+            "timeout": timeout, "limit": wayback_limit, "page_size": wayback_page_size,
+            "max_pages": wayback_max_pages, "budget": wayback_budget,
+        })
+
+    def _commoncrawl_call() -> list[SearchResult]:
+        return _call_source_fn(discover_commoncrawl, {
+            "timeout": min(timeout, 12.0), "limit": cc_limit,
+            "indexes": cc_indexes, "budget": cc_budget,
+        })
+
     sources: dict[str, Callable[[], list[SearchResult]]] = {
         "urlscan": lambda: discover_urlscan(domain, timeout=min(timeout, 12.0), queries=queries),
-        "wayback": lambda: discover_wayback(domain, timeout=timeout),
+        "wayback": _wayback_call,
         "live": lambda: discover_live(domain, timeout=min(timeout, 12.0)),
+        "commoncrawl": _commoncrawl_call,
     }
     plugin_names: list[str] = []
     for source_name, source_fn in plugin_manager.sources.items():
@@ -563,7 +778,7 @@ def discover_inventory(target: str, config: Config | None = None, *, timeout: fl
             outcomes[name] = (entries, status)
 
     ordered_groups: list[tuple[str, list[SearchResult]]] = []
-    for name in ("live", "urlscan", "wayback") + tuple(plugin_names):
+    for name in ("live", "urlscan", "wayback", "commoncrawl") + tuple(plugin_names):
         entries, status = outcomes.get(name, ([], {"ok": False, "count": 0, "error": "no result", "elapsed": 0.0}))
         result.sources[name] = status
         ordered_groups.append((name, entries))
@@ -577,6 +792,7 @@ __all__ = [
     "discover_inventory",
     "discover_urlscan",
     "discover_wayback",
+    "discover_commoncrawl",
     "discover_live",
     "parse_wayback_cdx",
     "extract_urlscan_terms",

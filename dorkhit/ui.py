@@ -340,8 +340,11 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
     inventory = stats.get("inventory") or {}
     if inventory:
         inv_parts = [f"{inventory.get('size', 0)} URLs"]
-        for name in ("live", "urlscan", "wayback"):
-            src = (inventory.get("sources") or {}).get(name)
+        inv_sources = inventory.get("sources") or {}
+        ordered = [n for n in ("live", "urlscan", "wayback", "commoncrawl") if n in inv_sources]
+        ordered += [n for n in inv_sources if n not in ordered]
+        for name in ordered:
+            src = inv_sources.get(name)
             if src:
                 inv_parts.append(f"{name} {src.get('count', 0)}" if src.get("ok") else f"{name} unavailable")
         _line(console, ("Inventory: ", "dim"), (_fit(" · ".join(inv_parts), width - 11), ""))

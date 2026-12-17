@@ -42,6 +42,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "exclude_domains": [],
     "monitor_baseline": None,
     "google_web": None,
+    "wayback_limit": None,
 }
 
 
@@ -250,17 +251,21 @@ class Scanner:
             timeout = float(opts.get("timeout") or self.config.get("general.timeout", 15) or 15)
             discovery_config = self.config
             extra_plugin_paths = list(opts.get("plugin_paths") or [])
-            if extra_plugin_paths:
+            wayback_limit_override = opts.get("wayback_limit")
+            if extra_plugin_paths or wayback_limit_override is not None:
                 data = _copy.deepcopy(self.config.data)
-                plugin_section = data.setdefault("plugins", {})
-                configured = plugin_section.get("paths") or []
-                if isinstance(configured, str):
-                    configured = [configured]
-                merged_paths = list(configured)
-                for path in extra_plugin_paths:
-                    if path not in merged_paths:
-                        merged_paths.append(path)
-                plugin_section["paths"] = merged_paths
+                if extra_plugin_paths:
+                    plugin_section = data.setdefault("plugins", {})
+                    configured = plugin_section.get("paths") or []
+                    if isinstance(configured, str):
+                        configured = [configured]
+                    merged_paths = list(configured)
+                    for path in extra_plugin_paths:
+                        if path not in merged_paths:
+                            merged_paths.append(path)
+                    plugin_section["paths"] = merged_paths
+                if wayback_limit_override is not None:
+                    data.setdefault("sources", {})["wayback_limit"] = max(1, int(wayback_limit_override))
                 discovery_config = Config(data, self.config.home, self.config.config_file)
             try:
                 discovered = self.discovery_fn(target, discovery_config, timeout=timeout,
@@ -342,6 +347,8 @@ class Scanner:
                         workers=max(4, min(16, opts["workers"] * 4)),
                         timeout=min(float(self.config.get("general.timeout", 15) or 15), 12.0),
                         insecure=bool(self.config.get("general.insecure", False)),
+                        max_bytes=int(self.config.get("general.verify_max_bytes", 1048576) or 0),
+                        hard_max_bytes=int(self.config.get("general.verify_hard_max_bytes", 16777216) or 16777216),
                     )
                 except KeyboardInterrupt:
                     interrupted = True

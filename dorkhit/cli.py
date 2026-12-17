@@ -28,6 +28,7 @@ from .scanner import Scanner, print_scan_result
 from .scoring import enrich_result
 from .search_engines import build_search_clients, describe_search_clients
 from .storage import Storage
+from .benchmark import run_benchmark
 from .monitor import diff_scans, has_important_changes
 from .plugins import load_plugins
 from .suggest import generate_suggestions
@@ -52,6 +53,7 @@ Examples:
   dorkhit results last --verdict confirmed         filter stored results
   dorkhit report last -f html --open               export a report
   dorkhit dorks update                             download GHDB (7,944+ dorks)
+  dorkhit benchmark                                offline accuracy/performance benchmark
   dorkhit doctor                                   dependencies, keys and source status
 
 Developer: {__developer_handle__}
@@ -101,6 +103,8 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
                         help="Extra plugin file or directory to load (repeatable)")
     parser.add_argument("--google-web", action=argparse.BooleanOptionalAction, default=None,
                         help="Query Google directly (default: on; configure with search.google_web)")
+    parser.add_argument("--wayback-limit", type=int, default=None, metavar="N",
+                        help="Max archived URLs to fetch from Wayback CDX (default: 10000; paginated)")
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +150,7 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
         "suggest_limit": int(cfg.get("general.suggest_limit", 10) or 10),
         "plugin_paths": [str(p) for p in (getattr(args, "plugin", None) or []) if str(p).strip()],
         "google_web": google_web_arg,
+        "wayback_limit": getattr(args, "wayback_limit", None),
         "exclude_domains": [d.strip() for d in (getattr(args, "exclude_domain", None) or []) if d.strip()],
     }
 
@@ -921,6 +926,52 @@ def cmd_plugins(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+def cmd_benchmark(args: argparse.Namespace, ctx: Ctx) -> int:
+    iterations = max(1, int(getattr(args, "iterations", 3) or 3))
+    result = run_benchmark(iterations=iterations)
+    if getattr(args, "output", None):
+        path = Path(args.output).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    if getattr(args, "json_output", False):
+        print_json(result)
+    else:
+        accuracy = result["accuracy"]
+        matching = accuracy["matching"]
+        validation = accuracy["validation"]
+        performance = result["performance"]
+        ctx.console.print(f"DorkHit v{result['version']} · offline accuracy & performance benchmark", markup=False)
+        ctx.console.print(
+            f"Matching: accuracy {matching['accuracy']:.3f} · precision {matching['precision']:.3f} · "
+            f"recall {matching['recall']:.3f} · F1 {matching['f1']:.3f} ({matching['total']} labelled cases)",
+            markup=False,
+        )
+        ctx.console.print(
+            f"Validation: exact accuracy {validation['exact_accuracy']:.3f} · positive precision "
+            f"{validation['precision']:.3f} · recall {validation['recall']:.3f} · F1 {validation['f1']:.3f} "
+            f"({validation['total']} labelled responses)",
+            markup=False,
+        )
+        pm = performance["matching"]
+        pv = performance["validation"]
+        ps = performance["scan_pipeline"]
+        ctx.console.print(
+            f"Performance: matching {pm['queries_per_second']:.1f} queries/s ({pm['ms_per_query']:.2f} ms/query, "
+            f"{pm['corpus_urls']} URLs/query) · validation {pv['cases_per_second']:.1f} cases/s · "
+            f"scan pipeline {ps['queries_per_second']:.1f} queries/s ({ps['results_per_second']:.1f} results/s)",
+            markup=False,
+        )
+        ctx.console.print(f"Quality gates: {'PASSED' if result['gates']['passed'] else 'FAILED'} "
+                          f"({', '.join(k for k, v in result['gates']['checks'].items() if v) or 'none'})",
+                          markup=False)
+        if getattr(args, "output", None):
+            ctx.console.print(f"Benchmark JSON saved: {Path(args.output).expanduser()}", markup=False)
+        footer(ctx.console)
+    if getattr(args, "strict", False) and not result["gates"]["passed"]:
+        return 2
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     cfg = ctx.cfg
     import importlib.util
@@ -1223,6 +1274,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--plugin", action="append", default=None, metavar="PATH", help="Extra plugin path (repeatable)")
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_plugins)
+
+    # benchmark
+    p = new_sub("benchmark", "Run offline accuracy and performance benchmarks (deterministic, no network)")
+    p.add_argument("--iterations", type=int, default=3, help="Performance measurement iterations (default: 3)")
+    p.add_argument("-o", "--output", default=None, metavar="FILE", help="Write benchmark JSON to file")
+    p.add_argument("--strict", action="store_true", help="Exit with code 2 if quality gates fail")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.set_defaults(func=cmd_benchmark)
 
     # doctor
     p = new_sub("doctor", "System, dependency, API key and internet check")

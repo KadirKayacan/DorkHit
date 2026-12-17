@@ -146,9 +146,12 @@ class DiscoveryTests(unittest.TestCase):
                                  is_archive=True, metadata={"source_kind": "archive", "timestamp": "2024"})]
         def fake_live(target, timeout=12.0):
             return []
+        def fake_commoncrawl(target, timeout=12.0):
+            return []
         with mock.patch("dorkhit.discovery.discover_urlscan", side_effect=fake_urlscan), \
              mock.patch("dorkhit.discovery.discover_wayback", side_effect=fake_wayback), \
-             mock.patch("dorkhit.discovery.discover_live", side_effect=fake_live):
+             mock.patch("dorkhit.discovery.discover_live", side_effect=fake_live), \
+             mock.patch("dorkhit.discovery.discover_commoncrawl", side_effect=fake_commoncrawl):
             result = discover_inventory("example.com", self.cfg, timeout=5, queries=["site:example.com inurl:login"])
         self.assertEqual(len(result.entries), 1)
         entry = result.entries[0]
@@ -160,7 +163,8 @@ class DiscoveryTests(unittest.TestCase):
     def test_discover_inventory_records_source_failure(self):
         with mock.patch("dorkhit.discovery.discover_urlscan", side_effect=RuntimeError("boom")), \
              mock.patch("dorkhit.discovery.discover_wayback", return_value=[]), \
-             mock.patch("dorkhit.discovery.discover_live", return_value=[]):
+             mock.patch("dorkhit.discovery.discover_live", return_value=[]), \
+             mock.patch("dorkhit.discovery.discover_commoncrawl", return_value=[]):
             result = discover_inventory("example.com", self.cfg, timeout=5)
         self.assertFalse(result.sources["urlscan"]["ok"])
         self.assertIn("boom", result.sources["urlscan"]["error"])

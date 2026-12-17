@@ -1,6 +1,6 @@
 # DorkHit Architecture
 
-Version 2.2.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
+Version 2.3.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
 ## 1. Flow
 
@@ -14,7 +14,8 @@ Scanner (scanner.py) ── ThreadPoolExecutor ── single-line progress
   ├── discovery.discover_inventory(target, queries=[...])
   │     ├── live    : robots.txt, sitemap index/urlsets (gzip), homepage title + internal links
   │     ├── urlscan : page.domain index + targeted filename: queries from inurl/ext dorks
-  │     ├── wayback : CDX url=target/* (2000 cap, status 200, collapsed URL keys)
+  │     ├── wayback : paginated CDX url=target/* (resumeKey, default 10,000 cap, status 200)
+  │     ├── commoncrawl : recent Common Crawl CDX collections (default 2, 3,000 URLs)
   │     └── plugins : any source registered by local plugins (parallel, fail-independent)
   ├── matching.match_inventory(query, entries)
   │     └── QueryMatcher: implicit AND, | OR, parentheses, site/-site, ext,
@@ -34,7 +35,7 @@ Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py) → c
 |---|---|
 | `cli.py` | Focused commands (scan, google, search, suggest, monitor, diff, recon, cve, results, report, dorks, plugins, config, doctor). Builds context (`cfg`, `console`), clean output routing, developer footer on human-readable output. No interactive menu. |
 | `ui.py` | Single-line-safe Rich renderers: banner, footer, scan summary (matched queries, inventory and sources, verification), numbered result blocks, CVE panel, recon view, history table. |
-| `discovery.py` | Keyless target URL discovery. `discover_urlscan` uses URLScan Search API with scoped `page.domain:` and targeted `filename:` batches. `discover_wayback` reads Wayback CDX JSON. `discover_live` reads robots.txt, follows sitemap indexes/urlsets, captures homepage title and same-domain links. Entries are validated/scoped to the target and merged by canonical URL. |
+| `discovery.py` | Keyless target URL discovery. `discover_urlscan` uses URLScan Search API with scoped `page.domain:` and targeted `filename:` batches. `discover_wayback` paginates Wayback CDX with `showResumeKey`/`resumeKey` up to configurable `sources.wayback_limit` (default 10,000) within a time budget. `discover_commoncrawl` queries recent Common Crawl CDX collections. `discover_live` reads robots.txt, follows sitemap indexes/urlsets, captures homepage title and same-domain links. Entries are validated/scoped to the target and merged by canonical URL. |
 | `matching.py` | Compiles each dork into a boolean expression (implicit AND, `|`/OR, parentheses, negation) and evaluates operators against URL/title/snippet fields. Positive/negated `site:` constraints are enforced globally so `site:target a | b` scopes both branches. `inurl` matches the path + host unless the term contains query syntax. |
 | `google_cse.py` | Optional Google Programmable Search JSON API client. Quota/forbidden errors raise `GoogleCSEError`; scanner disables CSE for the remaining queries after a quota/forbidden error. |
 | `google_web.py` | Direct Google query client (no API key): layered HTTP (browser headers, consent cookies, optional curl_cffi impersonation) and optional Playwright browser fallback/headful captcha solving. Parses classic/modern Google HTML and detects JS wall / captcha / consent / rate-limit blocks; blocked pages raise an error instead of looking empty. |
@@ -48,12 +49,13 @@ Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py) → c
 | `config.py` | Defaults + `~/.dorkhit/config.toml` + env vars (incl. Google/Bing/Brave/SearXNG keys, search settings, plugin paths). Legacy engine/preset/deep/Shodan keys from older configs are dropped on load. |
 | `query.py` | Tokenizer/validator, `QueryInfo` extraction, placeholder substitution, scoping (`site:`/`inurl:`/global), exclusions. |
 | `storage.py` | SQLite WAL schema: scans, queries, results (unique per scan + canonical URL, metadata merges `seen_in`), events. |
-| `enrich.py` | `verify_url`: read-only GET (first 128 KB), content SHA-256, status/title/server/content-type, tech fingerprint, security header presence, optional Wayback availability; passes the dork query to validation. |
+| `enrich.py` | `verify_url`: read-only GET with configurable size cap (default 1 MiB, hard ceiling 16 MiB), content SHA-256/bytes/truncation metadata, status/title/server/content-type, tech fingerprint, security header presence, optional Wayback availability; passes the dork query to validation. |
 | `validate.py` | Content-based conservative exposure classifier. Strong signatures first (private key, cloud credentials, Git config, `.env`, WordPress config, SQL dump, service-account JSON, directory listing, phpinfo, camera streams/interfaces, source maps, API docs, public cloud bucket listings, htpasswd hashes, credential-named config/JSON keys), query relevance terms, then block/soft-404 checks. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. |
 | `cve.py` | Explicit CVE verification: NVD API 2.0 + CISA KEV + FIRST EPSS, context classification, 7-day CVE cache, 24h KEV cache. Never attached automatically to scans. |
 | `subdomains.py` | Passive sources: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center; keyed: VirusTotal, OTX. DNS-derived hosts from NS/MX/CNAME/TXT. `DohResolver` (Google + Cloudflare, cached), wildcard-aware brute-force, takeover fingerprints. |
 | `recon.py` | Enumeration + live HTTP probing + tech detection + TLS certificate summary (`_tls_info`). No shared-IP vulnerability attribution. |
 | `report.py` | Report data (severity/priority, changes) and exports: JSON, JSONL, CSV, TXT, Markdown, self-contained HTML with filters/changes/developer credit, plus SARIF via `sarif.py`. |
+| `benchmark.py` | Deterministic offline benchmark: matching accuracy (28 labelled cases), validation accuracy (24 labelled responses), matcher/validation/scan-pipeline performance, quality gates and JSON output. |
 | `dorks/` | 377 built-in dorks in 23 categories, catalog with profiles (quick = 15 URL-discoverable dorks), custom files, GHDB cache/update. |
 
 ## 3. Direct Google and keyless target research
@@ -68,12 +70,14 @@ Earlier versions relied on multi-engine scraping, which produced mostly `blocked
 
 ## 4. Known limits
 
-- **Wayback CDX** can be slow or return 503/timeouts; it is capped at 8 seconds and its status is reported per source. Other sources continue independently.
+- **Wayback CDX** can be slow or return 503/timeouts; pagination is bounded by `sources.wayback_limit` (default 10,000), `sources.wayback_max_pages` and `sources.wayback_budget`; source failures are reported per source while others continue.
+- **Common Crawl** index queries can return 504/timeouts; DorkHit tries recent collections independently and reports the source unavailable rather than failing the scan.
 - **URLScan** returns the latest 100 scans for the base query; targeted `filename:` queries extend coverage for dork-specific URL terms. URLScan has no visibility into pages never publicly scanned.
 - **Live discovery** is limited to robots.txt, sitemaps (up to 5) and one level of homepage links.
 - **Content-only dorks** (`intext:` / body matches) are evaluated against indexed titles/snippets and live metadata; configure Google CSE, Bing, Brave or SearXNG for live full-text web search.
-- **Verification** uses the first 128 KB of each response and is conservative. Structural findings are always prioritized over content-only matches; `unknown`/unverified results are not treated as confirmed exposures.
+- **Verification** reads up to `general.verify_max_bytes` (default 1 MiB, configurable; 0 uses `verify_hard_max_bytes`, default 16 MiB) and is conservative; larger responses are marked truncated. Structural findings are always prioritized over content-only matches; `unknown`/unverified results are not treated as confirmed exposures.
 - **Search clients** are optional and quota-limited. Direct Google can hit JS/captcha walls on data-center IPs; blocks disable it for the rest of the scan and are reported as warnings, never as "not found". Install the optional browser extra (`pip install -e ".[browser]"`) or configure API keys / residential proxy for better coverage.
 - **Plugins** execute local Python code with your privileges; only load plugins you trust.
+- **Benchmark** is an offline synthetic accuracy/performance suite; it complements, but does not replace, live target validation.
 - **Validation** is conservative: a `probable` finding needs manual review; `confirmed` proves the exposure signature exists, not exploitability.
 - **CVE verification** proves an ID exists in NVD and its exploitation signals; it does not prove a scanned site runs vulnerable software.

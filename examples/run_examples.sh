@@ -8,6 +8,7 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 "$DORKHIT" scan example.com --show 25
 "$DORKHIT" scan example.com --suggest --profile quick
 "$DORKHIT" scan owasp.org --profile full --no-verify --show 40
+"$DORKHIT" scan example.com --wayback-limit 25000 --google-web
 
 # Smart suggestions and continuous monitoring
 "$DORKHIT" suggest example.com --discover
@@ -46,6 +47,7 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 "$DORKHIT" report last -f html --open
 "$DORKHIT" report last -f sarif -o findings.sarif
 
-# Dork catalog and health check
+# Dork catalog, benchmark and health check
 "$DORKHIT" dorks update
+"$DORKHIT" benchmark --iterations 3 --strict
 "$DORKHIT" doctor

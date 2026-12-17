@@ -7,6 +7,8 @@ workers = 3               # parallel query workers
 limit_per_query = 50      # max matched URLs per query (0 = unlimited)
 verify = true             # fetch matched URLs and attach evidence-based verdicts
 verify_limit = 80         # max results verified per scan
+verify_max_bytes = 1048576     # max response bytes read per verification (default 1 MiB)
+verify_hard_max_bytes = 16777216  # absolute ceiling (default 16 MiB)
 auto_report = true        # write HTML/JSON/CSV/MD reports automatically
 insecure = false          # disable TLS verification for verification fetches
 suggest = false           # include smart target-specific dork suggestions in scans
@@ -36,6 +38,15 @@ searx_url = ""            # optional: self-hosted SearXNG base URL (JSON enabled
 searx_api_key = ""        # optional: bearer token for SearXNG
 bing_market = "en-US"     # Bing market
 brave_country = "us"      # Brave country code
+
+[sources]
+wayback_limit = 10000     # max unique Wayback URLs per scan (resumeKey pagination; old 2000 cap removed)
+wayback_page_size = 1000  # URLs requested per CDX page
+wayback_max_pages = 10    # max CDX pages per scan
+wayback_budget = 45       # total Wayback time budget in seconds
+commoncrawl_limit = 3000  # max URLs from recent Common Crawl collections
+commoncrawl_indexes = 2   # how many recent Common Crawl collections to query
+commoncrawl_budget = 25   # Common Crawl time budget in seconds
 
 [plugins]
 paths = []                # extra plugin files/directories (workspace plugins/ is auto-loaded)

@@ -11,7 +11,10 @@ from unittest import mock
 from rich.console import Console
 
 from dorkhit.config import load_config
-from dorkhit.discovery import DiscoveryResult, discover_inventory
+from dorkhit.discovery import (
+    DiscoveryResult, discover_commoncrawl, discover_inventory, discover_wayback,
+    parse_wayback_cdx,
+)
 from dorkhit.dorks import DorkCatalog
 from dorkhit.enrich import verify_url
 from dorkhit.models import Dork, QueryItem, SearchResult
@@ -23,6 +26,7 @@ from dorkhit.scanner import Scanner
 from dorkhit.google_web import (
     GoogleWebClient, GoogleWebError, detect_google_block, parse_google_html,
 )
+from dorkhit.benchmark import run_benchmark
 from dorkhit.scoring import effective_severity, enrich_result, priority_label, priority_score
 from dorkhit.search_engines import (
     BingSearchClient, BraveSearchClient, SearxNGClient, SearchEngineError, build_search_clients,
@@ -600,7 +604,8 @@ def register(api):
         # Plugin source participates in discover_inventory (mock keyless sources to avoid network)
         with mock.patch("dorkhit.discovery.discover_urlscan", return_value=[]), \
              mock.patch("dorkhit.discovery.discover_wayback", return_value=[]), \
-             mock.patch("dorkhit.discovery.discover_live", return_value=[]):
+             mock.patch("dorkhit.discovery.discover_live", return_value=[]), \
+             mock.patch("dorkhit.discovery.discover_commoncrawl", return_value=[]):
             result = discover_inventory("example.com", self.cfg, timeout=5)
         self.assertIn("demo", result.sources)
         self.assertEqual(result.sources["demo"]["count"], 1)
@@ -629,6 +634,162 @@ def register(api):
                               "--dry-run", "--silent"], cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("ext:demo-plugin", res.stdout)
+
+
+class DiscoveryExpansionTests(unittest.TestCase):
+    def test_wayback_pagination_beyond_old_limit(self):
+        def cdx(rows, resume=None):
+            payload = [["original", "timestamp", "mimetype", "statuscode"]]
+            payload.extend(rows)
+            if resume:
+                payload.extend([[], [resume]])
+            return FakeResponse(200, text=json.dumps(payload))
+
+        responses = [
+            cdx([["https://example.com/a.env", "20240101000000", "text/plain", "200"],
+                 ["https://example.com/b.sql", "20240102000000", "application/sql", "200"]], "RESUME-1"),
+            cdx([["https://example.com/c.log", "20240103000000", "text/plain", "200"],
+                 ["https://example.com/d.bak", "20240104000000", "application/octet-stream", "200"]]),
+        ]
+        with mock.patch("dorkhit.discovery.requests.get", side_effect=responses) as get:
+            entries = discover_wayback("example.com", timeout=5, limit=10, page_size=2, max_pages=5, budget=10)
+        self.assertEqual(len(entries), 4)
+        self.assertEqual([e.url.split("/")[-1] for e in entries], ["a.env", "b.sql", "c.log", "d.bak"])
+        self.assertEqual(get.call_count, 2)
+        first_params = dict(get.call_args_list[0].kwargs["params"])
+        second_params = dict(get.call_args_list[1].kwargs["params"])
+        self.assertEqual(first_params["url"], "example.com/*")
+        self.assertEqual(first_params["limit"], "2")
+        self.assertEqual(first_params["showResumeKey"], "true")
+        self.assertEqual(second_params["resumeKey"], "RESUME-1")
+        self.assertIn("showResumeKey", second_params)
+
+    def test_wayback_resume_key_parser_and_limit_stops(self):
+        payload = [["original", "timestamp"], ["https://example.com/a", "20240101000000"], [], ["KEY"]]
+        with mock.patch("dorkhit.discovery.requests.get", return_value=FakeResponse(200, text=json.dumps(payload))):
+            entries = discover_wayback("example.com", timeout=5, limit=1, page_size=1, max_pages=5, budget=5)
+        self.assertEqual(len(entries), 1)
+
+    def test_commoncrawl_discovery_scoping_and_failures(self):
+        collinfo = [{"id": "CC-MAIN-TEST", "cdx-api": "https://index.commoncrawl.org/CC-MAIN-TEST-index"}]
+        lines = "\n".join([
+            json.dumps({"url": "https://example.com/.env", "timestamp": "20260101000000", "mime": "text/plain", "status": "200"}),
+            json.dumps({"url": "https://evil.com/x", "timestamp": "20260101000000", "mime": "text/html", "status": "200"}),
+            "not json",
+        ])
+        calls = []
+
+        def fake_get(url, params=None, **kwargs):
+            calls.append((url, params))
+            if url.endswith("collinfo.json"):
+                return FakeResponse(200, payload=collinfo)
+            return FakeResponse(200, text=lines)
+
+        with mock.patch("dorkhit.discovery.requests.get", side_effect=fake_get):
+            entries = discover_commoncrawl("example.com", timeout=5, limit=10, indexes=1, budget=5)
+        self.assertEqual([e.url for e in entries], ["https://example.com/.env"])
+        self.assertEqual(entries[0].engine, "commoncrawl")
+        self.assertEqual(entries[0].metadata["discovery"], "commoncrawl")
+        self.assertEqual(entries[0].metadata["collection"], "CC-MAIN-TEST")
+        self.assertEqual(calls[1][1]["url"], "example.com/*")
+
+        with mock.patch("dorkhit.discovery.requests.get", side_effect=RuntimeError("down")):
+            with self.assertRaises(RuntimeError):
+                discover_commoncrawl("example.com", timeout=5)
+
+        def failing_get(url, params=None, **kwargs):
+            if url.endswith("collinfo.json"):
+                return FakeResponse(200, payload=collinfo)
+            return FakeResponse(504, text="timeout")
+        with mock.patch("dorkhit.discovery.requests.get", side_effect=failing_get):
+            with self.assertRaises(RuntimeError):
+                discover_commoncrawl("example.com", timeout=5)
+
+
+class GoogleGlobalWithoutCSETests(unittest.TestCase):
+    def test_google_command_global_without_cse(self):
+        import contextlib
+        from dorkhit.cli import main
+        html = ('<div class="g"><a href="https://example.com/.env"><h3>Env File</h3></a>'
+                '<div class="VwiC3b">DB_PASSWORD</div></div>')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with mock.patch("dorkhit.google_web.requests.get", return_value=FakeResponse(200, text=html)):
+                with contextlib.redirect_stdout(out):
+                    code = main(["--workspace", tmp, "--no-color", "google", 'intitle:"index of"',
+                                 "--limit-queries", "1", "--no-report", "--no-verify", "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(len(payload["results"]), 1)
+            self.assertEqual(payload["results"][0]["url"], "https://example.com/.env")
+            self.assertIn("google_web", payload["results"][0]["metadata"].get("seen_in") or [payload["results"][0]["engine"]])
+            cfg = load_config(tmp)
+            self.assertFalse(cfg.secret("keys.google_api_key"))
+            self.assertFalse(cfg.secret("keys.google_cx"))
+
+
+class ContentCapTests(unittest.TestCase):
+    def test_verify_reads_beyond_128kb_and_respects_configurable_cap(self):
+        padding = "<!-- filler -->\n" * 12000  # ~180 KB
+        body = padding + "DB_HOST=localhost\nDB_PASSWORD=redacted\nSECRET_KEY=redacted\n"
+
+        class StreamingResponse:
+            status_code = 200
+            url = "https://example.com/app.env"
+            headers = {"Content-Type": "text/plain"}
+            encoding = "utf-8"
+
+            def __init__(self, text):
+                self._data = text.encode("utf-8")
+
+            def iter_content(self, chunk_size=16384):
+                for i in range(0, len(self._data), chunk_size):
+                    yield self._data[i:i + chunk_size]
+
+            def close(self):
+                pass
+
+        with mock.patch("dorkhit.enrich.requests.get", return_value=StreamingResponse(body)):
+            info = verify_url("https://example.com/app.env", timeout=3)
+        self.assertGreater(info["content_bytes"], 131072)
+        self.assertFalse(info["content_truncated"])
+        self.assertEqual(info["validation"]["verdict"], "confirmed")
+
+        with mock.patch("dorkhit.enrich.requests.get", return_value=StreamingResponse(body)):
+            small = verify_url("https://example.com/app.env", timeout=3, max_bytes=1024)
+        self.assertEqual(small["content_bytes"], 1024)
+        self.assertTrue(small["content_truncated"])
+        self.assertNotEqual(small["validation"]["verdict"], "confirmed")
+
+    def test_large_signature_case_in_benchmark(self):
+        result = run_benchmark(iterations=1)
+        self.assertTrue(result["gates"]["passed"])
+        self.assertEqual(result["accuracy"]["validation"]["failures"], [])
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_benchmark_metrics_and_cli(self):
+        result = run_benchmark(iterations=1)
+        self.assertTrue(result["gates"]["passed"])
+        self.assertEqual(result["accuracy"]["matching"]["accuracy"], 1.0)
+        self.assertEqual(result["accuracy"]["validation"]["f1"], 1.0)
+        self.assertGreater(result["performance"]["matching"]["queries_per_second"], 0)
+        self.assertGreater(result["performance"]["validation"]["cases_per_second"], 0)
+        self.assertGreater(result["performance"]["scan_pipeline"]["queries_per_second"], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, PYTHONPATH=str(ROOT), DORKHIT_HOME=tmp)
+            out_file = Path(tmp) / "bench.json"
+            res = subprocess.run([sys.executable, "-m", "dorkhit", "benchmark", "--iterations", "1",
+                                  "--json", "-o", str(out_file)],
+                                 cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertTrue(payload["gates"]["passed"])
+            self.assertTrue(out_file.exists())
+            res2 = subprocess.run([sys.executable, str(ROOT / "benchmarks" / "run.py"), "--iterations", "1", "--json"],
+                                  cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertTrue(json.loads(res2.stdout)["gates"]["passed"])
 
 
 if __name__ == "__main__":

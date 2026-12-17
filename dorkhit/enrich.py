@@ -186,8 +186,13 @@ def wayback_availability(url: str, timeout: float = 6.0) -> str:
 
 
 def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wayback: bool = False,
-               expected_query: str = "") -> dict[str, Any]:
-    """Fetches a URL (read-only GET, first 128 KB) and returns verification + validation metadata."""
+               expected_query: str = "", max_bytes: int | None = None,
+               hard_max_bytes: int | None = None) -> dict[str, Any]:
+    """Fetches a URL (read-only GET, configurable size cap, default 1 MB) and returns verification metadata."""
+    configured_cap = int(max_bytes if max_bytes is not None else 1048576)
+    hard_cap = int(hard_max_bytes if hard_max_bytes is not None else 16777216)
+    read_cap = hard_cap if configured_cap <= 0 else min(configured_cap, hard_cap)
+    read_cap = max(1024, read_cap)
     info: dict[str, Any] = {
         "status_code": None,
         "final_url": "",
@@ -200,6 +205,9 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "wayback_url": "",
         "content_sha256": "",
+        "content_bytes": 0,
+        "content_truncated": False,
+        "content_read_cap": read_cap,
         "tech": [],
         "headers": {},
         "security_headers": {"missing": [], "present": []},
@@ -230,14 +238,26 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
             info["content_length"] = 0
         chunks: list[bytes] = []
         total = 0
+        truncated = False
         for chunk in response.iter_content(chunk_size=16384):
             if not chunk:
                 continue
+            remaining = read_cap - total
+            if remaining <= 0:
+                truncated = True
+                break
+            if len(chunk) > remaining:
+                chunk = chunk[:remaining]
+                truncated = True
             chunks.append(chunk)
             total += len(chunk)
-            if total >= 131072:
+            if total >= read_cap:
+                # Peek no further: mark truncated if the cap was reached.
+                truncated = True
                 break
         raw_bytes = b"".join(chunks)
+        info["content_bytes"] = len(raw_bytes)
+        info["content_truncated"] = truncated
         info["content_sha256"] = hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else ""
         body = raw_bytes.decode(response.encoding or "utf-8", errors="ignore")
         full_headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
@@ -272,7 +292,8 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
 
 
 def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, timeout: float = 10.0,
-                       insecure: bool = False, check_wayback: bool = False, skip_verified: bool = True) -> int:
+                       insecure: bool = False, check_wayback: bool = False, skip_verified: bool = True,
+                       max_bytes: int | None = None, hard_max_bytes: int | None = None) -> int:
     """Verifies result rows in parallel and updates the database."""
     targets = [r for r in rows if not (skip_verified and r.get("verified_at"))]
     if not targets:
@@ -283,7 +304,7 @@ def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, t
         meta = row.get("metadata") or {}
         query = str(meta.get("query") or "") if isinstance(meta, dict) else ""
         info = verify_url(row["url"], timeout=timeout, insecure=insecure, check_wayback=check_wayback,
-                          expected_query=query)
+                          expected_query=query, max_bytes=max_bytes, hard_max_bytes=hard_max_bytes)
         return int(row["id"]), info
 
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(targets)))) as pool:

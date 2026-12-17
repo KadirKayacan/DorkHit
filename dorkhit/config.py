@@ -19,6 +19,17 @@ DEFAULTS: dict[str, Any] = {
         "insecure": False,
         "suggest": False,
         "suggest_limit": 10,
+        "verify_max_bytes": 1048576,
+        "verify_hard_max_bytes": 16777216,
+    },
+    "sources": {
+        "wayback_limit": 10000,
+        "wayback_page_size": 1000,
+        "wayback_max_pages": 10,
+        "wayback_budget": 45,
+        "commoncrawl_limit": 3000,
+        "commoncrawl_indexes": 2,
+        "commoncrawl_budget": 25,
     },
     "keys": {
         "google_api_key": "",

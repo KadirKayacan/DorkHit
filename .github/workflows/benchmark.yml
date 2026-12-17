@@ -1,0 +1,39 @@
+name: Benchmark & Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-benchmark:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run test suite
+        run: python -m pytest -q
+      - name: Run offline accuracy & performance benchmark
+        run: |
+          dorkhit benchmark --iterations 5 --strict -o benchmark-results-${{ matrix.python-version }}.json
+          python benchmarks/run.py --iterations 3 --strict --json > benchmark-standalone-${{ matrix.python-version }}.json
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results-${{ matrix.python-version }}
+          path: |
+            benchmark-results-${{ matrix.python-version }}.json
+            benchmark-standalone-${{ matrix.python-version }}.json

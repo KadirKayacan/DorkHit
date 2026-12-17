@@ -2,11 +2,11 @@
 
 **Target dorking and exposure discovery — direct Google queries, no API key required.**
 
-Developer: **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `2.2.0` · MIT License
+Developer: **[@kadirkayacan](https://github.com/kadirkayacan)** · Version `2.3.0` · MIT License
 
 DorkHit researches a target on your behalf: it builds a URL inventory from public indexes and the target's own robots.txt, sitemaps and homepage, queries **Google directly by default** (no API key), evaluates dork expressions locally against the inventory, verifies matched URLs over HTTP with content-aware classification, scores and prioritises findings, tracks exposure changes over time, and exports reports including SARIF 2.1.0. Optional search APIs (Google CSE, Bing, Brave, SearXNG) broaden coverage; a local plugin system adds custom dorks and discovery sources.
 
-Every human-readable output ends with `DorkHit v2.2.0 · developed by @kadirkayacan`.
+Every human-readable output ends with `DorkHit v2.3.0 · developed by @kadirkayacan`.
 
 ---
 
@@ -17,10 +17,11 @@ Search engines aggressively challenge scripted access from shared/data-center IP
 The reliable keyless core is **target research**:
 
 - **URLScan.io index** — recent public scans of the target, plus targeted filename queries derived from each dork (`inurl:login`, `ext:env`, ...).
-- **Wayback Machine CDX** — archived URLs of the target (up to 2,000 unique URLs per scan).
+- **Wayback Machine CDX** — archived URLs of the target via `resumeKey` pagination (default up to 10,000 unique URLs per scan; configurable `sources.wayback_limit`).
+- **Common Crawl index** — recent Common Crawl CDX collections (configurable collections/limit) add URLs that are not present in Wayback, URLScan or live discovery.
 - **Live target discovery** — `robots.txt`, sitemap indexes and URL sets (gzip supported), homepage title and internal links.
 - **Local dork matching** — the discovered URL inventory is matched against the dork queries using site, ext/filetype, inurl, intitle, intext, inanchor, before/after, phrases, negation, implicit AND, `|` OR and parentheses.
-- **Content-based verification (on by default)** — matched URLs are fetched once (read-only, first 128 KB) and classified with the matched dork terms, response signatures and soft-404/block detection as `CONFIRMED`, `PROBABLE`, `INFO`, `NOT CONFIRMED` or `ERROR`.
+- **Content-based verification (on by default)** — matched URLs are fetched once (read-only, configurable size cap, default 1 MiB) and classified with the matched dork terms, response signatures and soft-404/block detection as `CONFIRMED`, `PROBABLE`, `INFO`, `NOT CONFIRMED` or `ERROR`.
 - **Prioritisation** — each result gets an effective severity and a 0–100 priority score from dork severity, validation verdict, confidence and exposure type.
 - **Direct Google (default on)** — `dorkhit google 'query'` / `dorkhit search 'query'` / scans query Google directly without API keys, with JS-wall/captcha detection and optional browser fallback.
 - **Optional search APIs** — add Google CSE, Bing, Brave or a SearXNG endpoint to broaden target scans and add alternative global search.
@@ -49,6 +50,7 @@ ln -sf /opt/DorkHit/bin/dorkhit ~/.local/bin/dorkhit   # `dorkhit` works from an
 | Command | Purpose |
 |---|---|
 | `scan <target>` | Target scan. Discovers URLs for the target, matches dorks locally, verifies content, scores findings and writes reports. Default profile: `quick` (15 URL-focused dorks). |
+| `benchmark` | Run the deterministic offline accuracy and performance benchmark (`--iterations`, `--json`, `-o FILE`, `--strict`). |
 | `google <query>` | Run dork queries directly on Google (live web search; no API key required). Same options as `search`. |
 | `search <query>` | Run dork queries. Queries with `site:example.com` use keyless target discovery plus direct Google; global queries use direct Google / configured search APIs. |
 | `suggest <target>` | Smart target-specific dork suggestions from brand, TLD/language, optional `--discover` inventory technology/paths and catalog relevance. |
@@ -121,7 +123,7 @@ dorkhit dorks list --profile quick --limit 20
 dorkhit doctor
 ```
 
-Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`, `-q/--extra-query`, `--exclude-domain`, `--suggest/--no-suggest`, `--plugin PATH`, `--google-web/--no-google-web`, `--limit`, `--limit-queries`, `--workers`, `--timeout`, `--verify/--no-verify`, `--resume`, `-o/--output-dir`, `--formats` (includes `sarif`), `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
+Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`, `-q/--extra-query`, `--exclude-domain`, `--suggest/--no-suggest`, `--plugin PATH`, `--google-web/--no-google-web`, `--wayback-limit N`, `--limit`, `--limit-queries`, `--workers`, `--timeout`, `--verify/--no-verify`, `--resume`, `-o/--output-dir`, `--formats` (includes `sarif`), `--no-report`, `--show`, `--snippets`, `-s/--silent`, `--json`.
 
 ---
 
@@ -130,7 +132,8 @@ Scan options: `--profile`, `--source`, `--category`, `--severity`, `--dork-file`
 1. **Query generation** — catalog dorks are scoped to the target (`site:target`, `inurl:target` or global placeholders `{domain}`, `{name}`), validated and deduplicated. Plugin dorks and `--suggest` suggestions are included when present.
 2. **Inventory discovery** — built-in sources and plugin sources run in parallel:
    - **URLScan** base scan index (`page.domain:target`) plus targeted `filename:` queries built from each dork's `inurl:`/`ext:` terms.
-   - **Wayback CDX** (`url=target/*`, 2,000 URL cap, status 200, collapsed by URL key).
+   - **Wayback CDX** (`url=target/*`, status 200, collapsed by URL key) with **resumeKey pagination** up to `sources.wayback_limit` (default 10,000; old 2,000 cap removed; `--wayback-limit` overrides per run) within a configurable time budget.
+   - **Common Crawl** recent CDX collections (`collinfo.json` → latest `commoncrawl_indexes`, default 2) with `commoncrawl_limit` (default 3,000) and its own budget; failures are isolated per source.
    - **Live target** — `robots.txt`, sitemap index and URL sitemaps (recursive, up to 5 sitemaps), homepage title and internal links.
    - **Plugin sources** — any source registered by a local plugin (name shows in inventory source counts).
    All entries are scoped to the target domain (subdomains included) and merged by canonical URL.
@@ -150,7 +153,7 @@ dorkhit search 'intitle:"index of" "parent directory"'
 dorkhit scan example.com --google-web     # on by default; --no-google-web disables it
 ```
 
-Direct Google tries HTTP first (browser headers, consent cookies, optional `curl_cffi` Chrome TLS impersonation) and falls back to Playwright when installed. If Google shows a captcha/JS wall:
+Direct Google is enabled by default, so **Google CSE is not required for global queries** when direct Google is reachable. It tries HTTP first (browser headers, consent cookies, optional `curl_cffi` Chrome TLS impersonation) and falls back to Playwright when installed. If Google shows a captcha/JS wall:
 - Install the optional browser extra: `pip install -e ".[browser]" && playwright install chromium` (or use a visible browser with `search.google_headless=false` to solve the captcha manually).
 - Use `DORKHIT_BROWSER_EXECUTABLE` / `search.google_browser_executable` to point at Chrome/Chromium.
 - From data-center IPs, try a residential proxy/VPN or configure Google CSE/Bing/Brave/SearXNG keys below.
@@ -218,7 +221,7 @@ Search APIs are optional. Direct Google works without any key (with browser fall
 | `NOT CONFIRMED` | Soft-404/block page, error status, or expected signature missing (checked before query relevance, so error pages never become hits) |
 | `ERROR` | Request failed; no claim is made |
 
-Each verification result includes `content_sha256`, `query_relevance` (`expected_terms`, `matched_terms`, ratio), `tech`, security-header presence and evidence notes. The first 128 KB are inspected. The matched dork query is passed into verification so content-based dorks (`intext:`/`intitle:`/phrases) are validated against actual page content.
+Each verification result includes `content_sha256`, `content_bytes`, `content_truncated`, `content_read_cap`, `query_relevance` (`expected_terms`, `matched_terms`, ratio), `tech`, security-header presence and evidence notes. The default read cap is **1 MiB** (`general.verify_max_bytes`, hard ceiling `general.verify_hard_max_bytes` default 16 MiB; set `verify_max_bytes=0` to use the hard ceiling). The matched dork query is passed into verification so content-based dorks (`intext:`/`intitle:`/phrases) are validated against actual page content.
 
 ---
 
@@ -266,7 +269,7 @@ dorkhit scan example.com --formats html,json,sarif -o out/
 dorkhit report last --formats all -o out/    # includes scan-N-results.sarif
 ```
 
-The SARIF log contains schema `https://json.schemastore.org/sarif-2.1.0.json`, tool driver `DorkHit v2.2.0`, one rule per validation kind, results with `ruleId`, level/kind mapped from verdict/severity, physical location URI, URL hash fingerprint, message with hidden-secret evidence, and properties (severity, priority, verdict, confidence, HTTP status, sources, dork query).
+The SARIF log contains schema `https://json.schemastore.org/sarif-2.1.0.json`, tool driver `DorkHit v2.3.0`, one rule per validation kind, results with `ruleId`, level/kind mapped from verdict/severity, physical location URI, URL hash fingerprint, message with hidden-secret evidence, and properties (severity, priority, verdict, confidence, HTTP status, sources, dork query).
 
 ---
 
@@ -302,6 +305,29 @@ The API (`register(api)`) supports:
 - `api.add_dork_file(path)`
 
 Modules may alternatively expose module-level `DORKS`/`get_dorks()` and `SOURCES`/`get_sources()` without `register`. Plugin dorks get `source="plugin"` and `plugin` tags; plugin sources run in parallel with built-in discovery and appear in inventory source status and events. Errors are isolated per plugin (`dorkhit plugins validate`, `dorkhit doctor`, `plugins list`). See [`examples/plugins/example_plugin.py`](examples/plugins/example_plugin.py).
+
+---
+
+## Independent performance and accuracy benchmark
+
+A deterministic offline benchmark is bundled in `dorkhit/benchmark.py` and `benchmarks/`:
+
+```bash
+dorkhit benchmark
+dorkhit benchmark --iterations 5 --json
+dorkhit benchmark -o benchmark-results.json
+python3 benchmarks/run.py --iterations 5 --strict -o benchmark-results.json
+```
+
+It measures, without network access or API keys:
+
+- **Matching accuracy** — 28 labelled URL/result cases covering scope, ext/filetype, inurl, intitle, intext, phrases, OR/parentheses, negation, excluded sites and date filters (accuracy/precision/recall/F1 + failure list).
+- **Validation accuracy** — 24 labelled synthetic responses covering confirmed exposure signatures, >128 KB body signature, probable/document/JSON cases and negative soft-404/block/login/error cases (exact verdict accuracy + binary positive precision/recall/F1 + confusion matrix).
+- **Performance** — matcher queries/s and ms/query over a deterministic corpus, validation cases/s, and a mocked end-to-end `Scanner` + SQLite pipeline (queries/s, results/s).
+- **Quality gates** — matching accuracy/F1 ≥ 0.95, validation positive F1 ≥ 0.95, validation exact accuracy ≥ 0.90; `--strict` exits 2 on failure.
+- CI workflow `.github/workflows/benchmark.yml` runs the tests, the CLI benchmark with `--strict`, the standalone runner and uploads JSON artifacts per Python version.
+
+See [`benchmarks/README.md`](benchmarks/README.md).
 
 ---
 
@@ -376,7 +402,7 @@ Config: `~/.dorkhit/config.toml` (`dorkhit config show` masks secrets). Environm
 | `VIRUSTOTAL_API_KEY`, `OTX_API_KEY` | Keyed subdomain sources for recon |
 | `NVD_API_KEY` | Higher NVD rate limit for CVE verification |
 
-Main settings: `general.timeout` (15), `general.workers` (3), `general.limit_per_query` (50), `general.verify` (true), `general.verify_limit` (80), `general.auto_report` (true), `general.insecure` (false), `general.suggest` (false), `general.suggest_limit` (10), `keys.*`, `search.google_web` (true), `search.google_tld` (`com`), `search.google_lang` (`en`), `search.google_country` (`""`), `search.google_delay` (1.5), `search.google_browser` (`auto`), `search.google_headless` (true), `search.google_impersonate` (true), `search.google_profile`, `search.google_browser_executable`, `search.searx_url`, `search.searx_api_key`, `search.bing_market` (`en-US`), `search.brave_country` (`us`), `plugins.paths` (list), `output.report_formats`. See [`examples/config.toml`](examples/config.toml).
+Main settings: `general.timeout` (15), `general.workers` (3), `general.limit_per_query` (50), `general.verify` (true), `general.verify_limit` (80), `general.verify_max_bytes` (1048576), `general.verify_hard_max_bytes` (16777216), `general.auto_report` (true), `general.insecure` (false), `general.suggest` (false), `general.suggest_limit` (10), `sources.wayback_limit` (10000), `sources.wayback_page_size` (1000), `sources.wayback_max_pages` (10), `sources.wayback_budget` (45), `sources.commoncrawl_limit` (3000), `sources.commoncrawl_indexes` (2), `sources.commoncrawl_budget` (25), `keys.*`, `search.google_web` (true), `search.google_tld` (`com`), `search.google_lang` (`en`), `search.google_country` (`""`), `search.google_delay` (1.5), `search.google_browser` (`auto`), `search.google_headless` (true), `search.google_impersonate` (true), `search.google_profile`, `search.google_browser_executable`, `search.searx_url`, `search.searx_api_key`, `search.bing_market` (`en-US`), `search.brave_country` (`us`), `plugins.paths` (list), `output.report_formats`. See [`examples/config.toml`](examples/config.toml).
 
 ---
 
@@ -386,7 +412,7 @@ Main settings: `general.timeout` (15), `general.workers` (3), `general.limit_per
 dorkhit/
 ├── cli.py          # focused commands, clean output routing, developer footer
 ├── ui.py           # numbered result blocks, scan summary, changes view, recon, CVE, suggestions, banner/footer
-├── discovery.py    # URL inventory: URLScan (base + targeted), Wayback CDX, live robots/sitemap/homepage + plugin sources
+├── discovery.py    # URL inventory: URLScan, paginated Wayback CDX, Common Crawl, live robots/sitemap/homepage + plugin sources
 ├── matching.py     # dork expression matcher (AND/OR/parens, site/ext/inurl/intitle/intext/...)
 ├── google_cse.py   # optional Google Programmable Search client
 ├── google_web.py   # direct Google client (HTTP + optional curl_cffi + Playwright browser fallback)
@@ -394,13 +420,14 @@ dorkhit/
 ├── suggest.py      # smart target-specific dork suggestions (brand/TLD/inventory/catalog)
 ├── scanner.py      # inventory discovery, local matching, search API merge, verification, scoring, monitor baseline
 ├── storage.py      # SQLite: scans / queries / results / events + previous-scan lookup
-├── enrich.py       # HTTP verification (128 KB), content SHA-256, tech fingerprint, security headers
+├── enrich.py       # HTTP verification (configurable cap, default 1 MiB), content SHA-256, tech fingerprint, security headers
 ├── validate.py     # content-based exposure classification + query relevance
 ├── scoring.py      # effective severity + priority score and labels
 ├── monitor.py      # scan-to-scan change detection (added/removed/changed)
 ├── sarif.py        # SARIF 2.1.0 export
 ├── plugins.py      # local plugin loader/API (dorks + discovery sources)
 ├── report.py       # JSON / JSONL / CSV / TXT / Markdown / HTML / SARIF exports
+├── benchmark.py    # deterministic offline matching/validation accuracy + performance benchmark
 ├── cve.py          # CVE extraction + NVD / CISA KEV / EPSS verification + context
 ├── subdomains.py   # passive sources, DoH resolver, brute-force, takeover fingerprints
 ├── recon.py        # subdomain + DNS + live host + tech + TLS orchestration
@@ -408,9 +435,20 @@ dorkhit/
 ├── htmlutil.py     # dependency-free tolerant DOM parser
 ├── data/subdomains.txt
 └── dorks/          # 377 built-in dorks, catalog + GHDB + custom files
+benchmarks/         # standalone benchmark runner + methodology README
 ```
 
 Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · research notes: [`docs/RESEARCH.md`](docs/RESEARCH.md) · example plugin: [`examples/plugins/example_plugin.py`](examples/plugins/example_plugin.py).
+
+## Limitations and transparency
+
+- **Google direct blocks** — from data-center/shared IPs Google may serve a JavaScript/captcha wall. DorkHit reports this honestly and disables direct Google for the remainder of the scan; install the optional browser extra, use a residential proxy/VPN, or configure Google CSE/Bing/Brave/SearXNG keys for reliable global coverage.
+- **Content-only dorks** (`intext:` / body matches) are evaluated against indexed titles/snippets and live metadata; direct Google and optional search APIs add live full-text results.
+- **Undiscovered URLs** — local matching can only match URLs that discovery returns. DorkHit broadens coverage with URLScan, paginated Wayback, Common Crawl, live sitemap/homepage links, plugin sources and direct Google/search APIs, but no tool can enumerate URLs that no public index or search engine knows about.
+- **Wayback/Common Crawl budgets** — pagination is bounded by configurable limits/budgets; very large targets may need higher `sources.wayback_limit`/`wayback_budget` or `sources.commoncrawl_limit`. Common Crawl indexes can be slow/unavailable and fail independently.
+- **Verification cap** — responses are read up to `general.verify_max_bytes` (default 1 MiB; set 0 for the hard ceiling `verify_hard_max_bytes`, default 16 MiB) and are conservative. Responses beyond the cap set `content_truncated` and may need a higher limit for signatures located deeper. Structural findings are always prioritized over content-only matches; unverified results are not treated as confirmed exposures.
+- **Plugins** execute local Python code with your privileges; only load plugins you trust.
+- **Benchmark** is an offline synthetic accuracy/performance suite; it complements, but does not replace, live target validation.
 
 ---
 
@@ -421,7 +459,7 @@ cd /opt/DorkHit
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 ```
 
-117 network-free tests cover dork tokenization/validation/scoping, matching, URL inventory parsing (URLScan, Wayback CDX, robots/sitemaps/homepage), search API clients (mocked Google CSE/Bing/Brave/SearXNG), direct Google HTTP/parser/block detection/browser fallback, smart suggestions, scanner matching/dedupe/verification/resume/reports, content verification signatures/query relevance/soft-404 precedence, severity/priority scoring, SARIF, change tracking/diff/monitor reports, plugin loading/catalog/discovery/error isolation, storage/export/XSS escaping, catalog/GHDB/custom files, subdomain sources/DoH/brute-force/takeover, CVE verification (mocked NVD/KEV/EPSS + cache), and CLI commands.
+124 network-free tests cover dork tokenization/validation/scoping, matching, URL inventory parsing (URLScan, paginated Wayback CDX, Common Crawl, robots/sitemaps/homepage), search API clients (mocked Google CSE/Bing/Brave/SearXNG), direct Google HTTP/parser/block detection/browser fallback and global queries without CSE, smart suggestions, scanner matching/dedupe/verification/resume/reports, content verification signatures/query relevance/soft-404 precedence and >128 KB reads/configurable cap, severity/priority scoring, SARIF, change tracking/diff/monitor reports, plugin loading/catalog/discovery/error isolation, benchmark accuracy/performance gates and CLI, storage/export/XSS escaping, catalog/GHDB/custom files, subdomain sources/DoH/brute-force/takeover, CVE verification (mocked NVD/KEV/EPSS + cache), and CLI commands.
 
 ---
 
