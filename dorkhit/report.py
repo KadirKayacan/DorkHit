@@ -13,6 +13,8 @@ from typing import Any
 
 from . import __developer_handle__, __tagline__, __version__
 from .query import search_url
+from .scoring import enrich_result
+from .sarif import export_sarif
 from .utils import human_duration, truncate
 
 SEVERITY_STYLE = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan"}
@@ -51,7 +53,11 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
     if scan is None:
         raise ValueError(f"Scan not found: #{scan_id}")
     queries = store.get_queries(scan_id)
-    results = store.get_results(scan_id)
+    query_severity = {q.get("id"): q.get("severity") for q in queries}
+    results = [
+        enrich_result(item, query_severity.get(item.get("query_id")))
+        for item in store.get_results(scan_id)
+    ]
     events = store.get_events(scan_id, limit=2000)
 
     engine_counter: Counter[str] = Counter()
@@ -60,7 +66,11 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
     domain_counter: Counter[str] = Counter()
     status_counter: Counter[str] = Counter()
     verdict_counter: Counter[str] = Counter()
+    severity_counter: Counter[str] = Counter()
+    priority_counter: Counter[str] = Counter()
     for item in results:
+        severity_counter[str(item.get("severity") or "low")] += 1
+        priority_counter[str(item.get("priority_label") or "low")] += 1
         for label in engine_labels(item):
             engine_counter[label] += 1
         source_counter[item.get("source_kind") or "search"] += 1
@@ -104,12 +114,16 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
         "events": dict(event_counter),
         "blocked_events": int(event_counter.get("blocked", 0)),
         "categories": dict(categories.most_common()),
+        "severity": dict(severity_counter.most_common()),
+        "priority": dict(priority_counter.most_common()),
     }
     stats["matched_queries"] = sum(1 for q in queries if int(q.get("result_count") or 0) > 0)
     if saved_stats.get("elapsed") is not None:
         stats["elapsed"] = saved_stats.get("elapsed")
     if saved_stats.get("inventory") is not None:
         stats["inventory"] = saved_stats.get("inventory")
+    if saved_stats.get("changes") is not None:
+        stats["changes"] = saved_stats.get("changes")
     return {"scan": scan, "queries": queries, "results": results, "events": events, "stats": stats}
 
 
@@ -147,6 +161,7 @@ def export_csv(results: list[dict[str, Any]], path: Path) -> str:
         "url", "title", "snippet", "engine", "source_kind", "domain", "filetype", "archive_url",
         "status_code", "content_type", "server", "page_title", "verified_at", "verdict",
         "validation_kind", "confidence", "evidence", "cves", "seen_in", "query",
+        "severity", "priority_score", "priority_label",
     ]
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
@@ -162,6 +177,10 @@ def export_csv(results: list[dict[str, Any]], path: Path) -> str:
             row["confidence"] = validation.get("confidence", "") if validation else ""
             row["evidence"] = "; ".join(validation.get("evidence") or []) if validation else ""
             row["cves"] = ",".join(verification.get("cves") or []) if isinstance(verification, dict) else ""
+            enriched = enrich_result(item)
+            row["severity"] = enriched.get("severity", "")
+            row["priority_score"] = enriched.get("priority_score", "")
+            row["priority_label"] = enriched.get("priority_label", "")
             writer.writerow(row)
     return str(path)
 
@@ -181,6 +200,8 @@ def export_txt(results: list[dict[str, Any]], path: Path) -> str:
             lines.append(f"  http: {item['status_code']} {item.get('page_title') or ''}")
         validation = validation_of(item)
         if validation:
+            enriched = enrich_result(item)
+            lines.append(f"  severity: {enriched.get('severity')} · priority: {enriched.get('priority_score')} ({enriched.get('priority_label')})")
             lines.append(f"  verdict: {validation.get('verdict')} ({validation.get('kind')}, {validation.get('confidence')}%) "
                          f"evidence: {'; '.join(validation.get('evidence') or [])}")
         lines.append("")
@@ -212,14 +233,31 @@ def export_markdown(data: dict[str, Any], path: Path) -> str:
         lines += ["", "## Validation", ""]
         for key, count in stats["validation"].items():
             lines.append(f"- {key}: {count}")
-    lines += ["", "## Results", "", "| # | Title | URL | Sources | Verdict | HTTP |", "|---|---|---|---|---|---|"]
+    lines += ["", "## Results", "", "| # | Title | URL | Sources | Severity | Priority | Verdict | HTTP |",
+              "|---|---|---|---|---|---|---|---|"]
     for idx, item in enumerate(data["results"], start=1):
         url = str(item.get("url") or "").replace("|", "%7C")
         title = str(item.get("title") or item.get("page_title") or "-").replace("|", "\\|")[:100]
         validation = validation_of(item)
         verdict = f"{validation.get('verdict')} ({validation.get('kind')}, {validation.get('confidence')}%)" if validation else "unverified"
         status = str(item.get("status_code") or "-") if item.get("verified_at") else "-"
-        lines.append(f"| {idx} | {title} | [{truncate(url, 90)}]({url}) | {', '.join(engine_labels(item))} | {verdict} | {status} |")
+        enriched = enrich_result(item)
+        lines.append(
+            f"| {idx} | {title} | [{truncate(url, 90)}]({url}) | {', '.join(engine_labels(item))} | "
+            f"{enriched.get('severity', '')} | {enriched.get('priority_score', '')} ({enriched.get('priority_label', '')}) | {verdict} | {status} |"
+        )
+    changes = stats.get("changes") or {}
+    if changes:
+        csum = changes.get("summary") or {}
+        lines += ["", f"## Changes since scan #{changes.get('old_scan_id')}", "",
+                  f"- Added: {csum.get('added', 0)} · Removed: {csum.get('removed', 0)} · Changed: {csum.get('changed', 0)} · Unchanged: {csum.get('unchanged', 0)}"]
+        for entry in (changes.get("added") or [])[:50]:
+            lines.append(f"- **NEW** [{entry.get('severity', '')}] {entry.get('url')} ({entry.get('verdict')}, {entry.get('priority_score')}/100)")
+        for entry in (changes.get("changed") or [])[:50]:
+            fields = ", ".join(f"{c.get('field')}: {c.get('from')} → {c.get('to')}" for c in (entry.get("changes") or []))
+            lines.append(f"- **CHANGED** [{entry.get('severity', '')}] {entry.get('url')} — {fields}")
+        for entry in (changes.get("removed") or [])[:50]:
+            lines.append(f"- **REMOVED** {entry.get('url')}")
     lines += ["", "## Queries", ""]
     for q in data["queries"]:
         lines.append(f"- `[{q.get('status')}]` {q.get('query')} — {q.get('result_count', 0)} results"
@@ -270,7 +308,7 @@ footer{color:var(--muted);text-align:center;margin:24px 0 6px;font-size:12px}
 
 HTML_JS = """
 (function(){
-  const els=['q','eng','kind','stat','verdict'].map(id=>document.getElementById(id));
+  const els=['q','eng','kind','stat','verdict','sev'].map(id=>document.getElementById(id));
   const rows=Array.from(document.querySelectorAll('#results tbody tr'));
   const counter=document.getElementById('count');
   function apply(){
@@ -282,7 +320,8 @@ HTML_JS = """
       const okK=!els[2].value||r.dataset.kind===els[2].value;
       const okS=!els[3].value||r.dataset.status===els[3].value;
       const okV=!els[4].value||r.dataset.verdict===els[4].value;
-      const ok=okText&&okE&&okK&&okS&&okV;
+      const okSev=!els[5].value||r.dataset.severity===els[5].value;
+      const ok=okText&&okE&&okK&&okS&&okV&&okSev;
       r.style.display=ok?'':'none';
       if(ok) shown++;
     });
@@ -322,8 +361,39 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     cards_html = "".join(
         f'<div class="card"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div></div>' for k, v in cards
     )
+    changes = stats.get("changes") or {}
+    changes_html = ""
+    if changes:
+        csum = changes.get("summary") or {}
+        c_rows: list[str] = []
+        for entry in (changes.get("added") or [])[:80]:
+            c_rows.append(
+                f'<tr><td><span class="badge err">NEW</span></td><td><a href="{_esc(entry.get("url"))}">{_esc(entry.get("url"))}</a></td>'
+                f'<td>{_esc(entry.get("severity"))} · {_esc(entry.get("priority_score"))}/100</td><td>{_esc(entry.get("verdict"))}</td></tr>'
+            )
+        for entry in (changes.get("changed") or [])[:80]:
+            fields = ", ".join(f"{c.get('field')}: {c.get('from')} → {c.get('to')}" for c in (entry.get("changes") or []))
+            c_rows.append(
+                f'<tr><td><span class="badge">CHANGED</span></td><td><a href="{_esc(entry.get("url"))}">{_esc(entry.get("url"))}</a></td>'
+                f'<td>{_esc(entry.get("severity"))} · {_esc(entry.get("priority_score"))}/100</td><td>{_esc(fields)}</td></tr>'
+            )
+        for entry in (changes.get("removed") or [])[:80]:
+            c_rows.append(
+                f'<tr><td><span class="badge">REMOVED</span></td><td>{_esc(entry.get("url"))}</td>'
+                f'<td>{_esc(entry.get("severity"))}</td><td>not present in new scan</td></tr>'
+            )
+        changes_html = (
+            f'<div class="panel"><h2>Changes since scan #{_esc(changes.get("old_scan_id"))}</h2>'
+            f'<div class="bars"><span class="bar"><b>Added</b> · {_esc(csum.get("added", 0))}</span>'
+            f'<span class="bar"><b>Removed</b> · {_esc(csum.get("removed", 0))}</span>'
+            f'<span class="bar"><b>Changed</b> · {_esc(csum.get("changed", 0))}</span>'
+            f'<span class="bar"><b>Unchanged</b> · {_esc(csum.get("unchanged", 0))}</span></div>'
+            + (f'<table style="margin-top:10px"><thead><tr><th>Change</th><th>URL</th><th>Severity</th><th>Details</th></tr></thead><tbody>{"".join(c_rows)}</tbody></table>' if c_rows else '<div class="note">No changes detected.</div>')
+            + '</div>'
+        )
     engine_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("engines") or {}).items())
     validation_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in validation.items())
+    severity_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("severity") or {}).items())
     top_domains = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("top_domains") or {}).items())
 
     rows_html: list[str] = []
@@ -339,6 +409,12 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
         if item.get("filetype"):
             badges += f'<span class="badge">{_esc(item["filetype"])}</span>'
         validation = validation_of(item)
+        enriched = enrich_result(item)
+        sev = str(enriched.get("severity") or "low")
+        pr_score = enriched.get("priority_score", 0)
+        pr_label = enriched.get("priority_label", "low")
+        sev_cls = {"critical": "err", "high": "err", "medium": "warn", "low": "info"}.get(sev, "info")
+        badges += f'<span class="badge {sev_cls}">{_esc(sev.upper())} · {_esc(pr_score)}/100</span>'
         verdict = str(validation.get("verdict") or ("unverified" if not item.get("verified_at") else "unknown"))
         if validation:
             kind_label = str(validation.get("kind") or "")
@@ -378,7 +454,7 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
                                 str(item.get("page_title") or ""), str(item.get("filetype") or ""), verdict]).lower()
         rows_html.append(
             f'<tr data-engine="{_esc("|".join(labels))}" data-kind="{_esc(kind)}" data-status="{status_key}" '
-            f'data-verdict="{_esc(verdict)}" data-search="{_esc(search_blob)}">'
+            f'data-verdict="{_esc(verdict)}" data-severity="{_esc(sev)}" data-search="{_esc(search_blob)}">'
             f'<td class="muted right">{idx}</td>'
             f'<td><div class="t-title">{_esc(title)}</div>'
             f'<div class="t-url"><a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{_esc(url)}</a></div>'
@@ -419,7 +495,8 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
 <div class="meta">Scan <b>#{_esc(scan.get('id'))}</b> · {_esc(scan.get('kind'))} · Profile: {_esc(scan.get('profile') or '-')}<br>
 Target: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))} · status: <b>{_esc(status)}</b></div></header>
 <div class="cards">{cards_html}</div>
-<div class="panel"><h2>Sources and Validation</h2><div class="bars">{engine_bars}{validation_bars}</div>
+{changes_html}
+<div class="panel"><h2>Sources, Severity and Validation</h2><div class="bars">{engine_bars}{severity_bars}{validation_bars}</div>
 <div style="height:10px"></div><div class="bars">{top_domains}</div></div>
 <div class="panel"><h2>Results</h2>
 <div class="controls"><input id="q" type="search" placeholder="Search title, URL, snippet, domain...">
@@ -427,6 +504,7 @@ Target: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))} · st
 <select id="kind"><option value="">All source kinds</option>{kind_options}</select>
 <select id="stat"><option value="">HTTP status (all)</option><option value="live">Live (2xx/3xx)</option><option value="dead">Dead / failed</option><option value="unverified">Unverified</option></select>
 <select id="verdict"><option value="">Validation (all)</option><option value="confirmed">Confirmed</option><option value="probable">Probable</option><option value="informational">Informational</option><option value="not_confirmed">Not confirmed</option><option value="unverified">Unverified</option></select>
+<select id="sev"><option value="">Severity (all)</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
 <span id="count" class="muted small" style="align-self:center"></span></div>
 <table id="results"><thead><tr><th>#</th><th>Result</th><th>Sources &amp; Validation</th><th class="hide-sm">Domain</th><th>HTTP</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody></table></div>
@@ -449,7 +527,7 @@ def export_scan(store, scan_id: int, output_dir: str | Path, formats: list[str] 
     out_dir.mkdir(parents=True, exist_ok=True)
     wanted = [f.strip().lower() for f in (formats or ["html", "json", "csv", "md"]) if f.strip()]
     if "all" in wanted:
-        wanted = ["html", "json", "jsonl", "csv", "md", "txt"]
+        wanted = ["html", "json", "jsonl", "csv", "md", "txt", "sarif"]
     base = out_dir / f"scan-{scan_id}"
     files: list[str] = []
     for fmt in wanted:
@@ -465,6 +543,8 @@ def export_scan(store, scan_id: int, output_dir: str | Path, formats: list[str] 
             files.append(export_markdown(data, Path(f"{base}-summary.md")))
         elif fmt == "txt":
             files.append(export_txt(data["results"], Path(f"{base}-results.txt")))
+        elif fmt == "sarif":
+            files.append(export_sarif(data, Path(f"{base}-results.sarif")))
     return files
 
 
@@ -484,11 +564,13 @@ def write_single_report(store, scan_id: int, output: str | Path, fmt: str) -> st
         return export_markdown(data, path)
     if fmt == "txt":
         return export_txt(data["results"], path)
+    if fmt == "sarif":
+        return export_sarif(data, path)
     raise ValueError(f"Unsupported report format: {fmt}")
 
 
 __all__ = [
     "SEVERITY_STYLE", "STATUS_STYLES", "engine_labels", "validation_of", "build_report_data",
     "export_json", "export_jsonl", "export_csv", "export_txt", "export_markdown", "export_html",
-    "render_html", "export_scan", "write_single_report",
+    "render_html", "export_scan", "write_single_report", "export_sarif",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html as html_lib
 import re
 import time
@@ -184,8 +185,9 @@ def wayback_availability(url: str, timeout: float = 6.0) -> str:
     return ""
 
 
-def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wayback: bool = False) -> dict[str, Any]:
-    """Fetches a URL (read-only GET, first 64 KB) and returns verification + validation metadata."""
+def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wayback: bool = False,
+               expected_query: str = "") -> dict[str, Any]:
+    """Fetches a URL (read-only GET, first 128 KB) and returns verification + validation metadata."""
     info: dict[str, Any] = {
         "status_code": None,
         "final_url": "",
@@ -197,6 +199,7 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         "elapsed": 0.0,
         "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "wayback_url": "",
+        "content_sha256": "",
         "tech": [],
         "headers": {},
         "security_headers": {"missing": [], "present": []},
@@ -232,9 +235,11 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
                 continue
             chunks.append(chunk)
             total += len(chunk)
-            if total >= 65536:
+            if total >= 131072:
                 break
-        body = b"".join(chunks).decode(response.encoding or "utf-8", errors="ignore")
+        raw_bytes = b"".join(chunks)
+        info["content_sha256"] = hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else ""
+        body = raw_bytes.decode(response.encoding or "utf-8", errors="ignore")
         full_headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
         info["page_title"] = extract_title(body, info["content_type"])
         info["headers"] = {k: v for k, v in full_headers.items() if k in _TECH_HEADER_NAMES}
@@ -248,6 +253,7 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         info["tech"] = detect_tech(full_headers, body, info["page_title"])
         info["validation"] = assess_exposure(
             url, full_headers, body, info["content_type"], info["page_title"], info["status_code"],
+            expected_query=expected_query,
         )
         info["cves"] = []
         if not info["content_length"]:
@@ -274,7 +280,10 @@ def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, t
     updated = 0
 
     def work(row: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        info = verify_url(row["url"], timeout=timeout, insecure=insecure, check_wayback=check_wayback)
+        meta = row.get("metadata") or {}
+        query = str(meta.get("query") or "") if isinstance(meta, dict) else ""
+        info = verify_url(row["url"], timeout=timeout, insecure=insecure, check_wayback=check_wayback,
+                          expected_query=query)
         return int(row["id"]), info
 
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(targets)))) as pool:

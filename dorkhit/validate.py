@@ -65,6 +65,10 @@ def detect_kind(url: str) -> str:
         return "source_map"
     if "phpinfo" in full:
         return "phpinfo"
+    if name in (".htpasswd", "htpasswd") or ".htpasswd" in path:
+        return "htpasswd"
+    if any(h in host for h in ("s3.amazonaws.com", "storage.googleapis.com", "blob.core.windows.net", "digitaloceanspaces.com")):
+        return "cloud_bucket"
     if any(x in full for x in ("swagger", "openapi", "/api-docs", "/v2/api-docs", "/v3/api-docs")):
         return "api_docs"
     if "graphql" in path or "graphiql" in path:
@@ -117,8 +121,47 @@ def _page_looks_blocked(title: str, body: str, content_type: str) -> str:
     return ""
 
 
+def expected_query_terms(query: str) -> list[str]:
+    """Extracts content-checkable terms (excluding site/domain operators) from a dork query."""
+    if not query:
+        return []
+    try:
+        from .query import extract_query_info
+        info = extract_query_info(query)
+    except Exception:
+        return []
+    terms: list[str] = []
+    raw_terms = list(info.phrases) + list(info.intext_terms) + list(info.intitle_terms) + list(info.keywords)
+    skip = set(info.sites) | set(info.excluded_sites)
+    for raw in raw_terms:
+        term = str(raw or "").strip().strip('"').lower()
+        if len(term) < 3 or term in ("or", "and"):
+            continue
+        if any(site and (term == site or site in term) for site in skip):
+            continue
+        if term in info.filetypes:
+            continue
+        if term not in terms:
+            terms.append(term)
+    return terms[:8]
+
+
+def _query_relevance(query: str, body_low: str, title_low: str, url_low: str) -> dict[str, Any]:
+    terms = expected_query_terms(query)
+    haystack = " ".join((body_low, title_low, url_low))
+    matched = [term for term in terms if term in haystack]
+    return {
+        "expected_terms": terms,
+        "matched_terms": matched,
+        "matched": len(matched),
+        "total": len(terms),
+        "ratio": round(len(matched) / len(terms), 2) if terms else 0.0,
+    }
+
+
 def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content_type: str = "",
-                    title: str = "", status_code: int | None = 200) -> dict[str, Any]:
+                    title: str = "", status_code: int | None = 200,
+                    expected_query: str = "") -> dict[str, Any]:
     """Assess how strongly an HTTP response proves the expected kind of exposure."""
     kind = detect_kind(url)
     headers_low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
@@ -128,13 +171,18 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
     title_low = (title or "").lower()
     evidence: list[str] = []
 
+    relevance = _query_relevance(expected_query, low, title_low, (url or "").lower()) if expected_query else {
+        "expected_terms": [], "matched_terms": [], "matched": 0, "total": 0, "ratio": 0.0,
+    }
+
     def result(verdict: str, confidence: int, detected_kind: str | None = None, notes: str = "") -> dict[str, Any]:
         return {
             "verdict": verdict,
             "kind": detected_kind or kind,
             "confidence": int(confidence),
-            "evidence": evidence[:8],
+            "evidence": evidence[:10],
             "notes": notes,
+            "query_relevance": relevance,
         }
 
     if status_code is None:
@@ -230,6 +278,34 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
         if "graphiql" in low or "graphql playground" in low or "graphql" in title_low:
             evidence.append("GraphQL UI/endpoint page detected")
             return result("probable", 65, "graphql", "Check whether introspection and mutations are exposed without auth.")
+    if kind == "cloud_bucket":
+        if "<listbucketresult" in low or "<enumerationresults" in low or '"kind": "storage#objects"' in low or '"kind":"storage#objects"' in low:
+            evidence.append("Cloud storage bucket listing XML/JSON detected")
+            return result("confirmed", 88, "cloud_bucket",
+                          "Publicly listable bucket; review object names for sensitive data and restrict access.")
+        if status_code == 403 or "accessdenied" in low or "access denied" in low:
+            evidence.append("Bucket denies anonymous listing")
+            return result("not_confirmed", 20, "cloud_bucket")
+    if kind == "htpasswd":
+        if re.search(r"^[^\s:]{1,64}:\$(?:apr1|2[aby]|1|5|6)\$", text_body, re.M) or re.search(r"^[^\s:]{1,64}:\{SHA\}", text_body, re.M):
+            evidence.append("htpasswd hash entries detected (values hidden)")
+            return result("confirmed", 88, "htpasswd",
+                          "Exposed htpasswd hashes can be cracked offline; remove the file from public access.")
+    if kind in ("config_file", "backup_file", "web_script", "generic"):
+        assignments = _ENV_LINE_RE.findall(text_body)
+        sensitive_names = re.findall(r"(?im)^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*(?:PASS|SECRET|TOKEN|KEY|CREDENTIAL)[A-Za-z0-9_]*)\s*=", text_body)
+        if len(assignments) >= 2 and sensitive_names and "<html" not in low[:800]:
+            evidence.append(f"{len(assignments)} configuration assignments with sensitive key names detected (values hidden)")
+            return result("confirmed", 84, "sensitive_config",
+                          "Configuration values with credential-like names are exposed; rotate them.")
+        json_secret_keys = re.findall(
+            r'"[A-Za-z0-9_-]*(?:password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret)[A-Za-z0-9_-]*"\s*:',
+            low,
+        )
+        if len(json_secret_keys) >= 2:
+            evidence.append(f"{len(json_secret_keys)} sensitive JSON keys detected (values hidden)")
+            return result("probable", 74, "sensitive_config",
+                          "JSON contains credential-like keys; confirm whether values are live.")
     if kind == "camera" or any(x in title_low for x in ("network camera", "live view", "ip camera", "webcam", "hikvision", "dahua", "dvr", "nvr", "axis")):
         if ctype.startswith(("image/jpeg", "image/png", "multipart/x-mixed-replace", "video/")) or any(
                 x in low for x in ("mjpg", "multipart/x-mixed-replace", "video.cgi", "axis-cgi/mjpg", "videostream.cgi", ".mjpg")):
@@ -250,6 +326,15 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
     if status_code >= 400:
         evidence.append(f"HTTP {status_code} response")
         return result("not_confirmed", 15, notes="Non-success status; content was not validated as an exposure.")
+
+    # --- content-based verification against the matched dork terms ---
+    if relevance["total"] and relevance["matched"]:
+        evidence.append(
+            f"Matched {relevance['matched']}/{relevance['total']} expected query term(s) in page content"
+        )
+        if kind in ("generic", "web_script"):
+            return result("probable", 66, kind,
+                          "Page content matches the dork's expected terms; review manually for sensitive exposure.")
 
     if kind == "camera":
         evidence.append("Camera-related URL pattern matched")

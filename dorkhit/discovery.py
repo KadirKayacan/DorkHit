@@ -23,6 +23,7 @@ import requests
 from .config import Config
 from .htmlutil import parse_html
 from .models import SearchResult
+from .plugins import PluginManager, call_plugin_source, load_plugins
 from .query import extract_query_info
 from .utils import beautiful_host, canonicalize_url, normalize_domain, root_domain
 
@@ -515,8 +516,9 @@ def _merge_entries(entries_groups: list[tuple[str, list[SearchResult]]]) -> list
 
 
 def discover_inventory(target: str, config: Config | None = None, *, timeout: float | None = None,
-                       queries: list[str] | None = None) -> DiscoveryResult:
-    """Collects target URLs from URLScan, Wayback and live sources in parallel."""
+                       queries: list[str] | None = None,
+                       plugin_manager: PluginManager | None = None) -> DiscoveryResult:
+    """Collects target URLs from URLScan, Wayback, live sources and plugins in parallel."""
     started = time.monotonic()
     domain = normalize_domain(target)
     result = DiscoveryResult(target=domain)
@@ -525,12 +527,22 @@ def discover_inventory(target: str, config: Config | None = None, *, timeout: fl
     if timeout is None:
         timeout = float((config.get("general.timeout", 15) if config else 15) or 15)
     timeout = max(4.0, float(timeout))
+    if plugin_manager is None:
+        plugin_manager = load_plugins(config) if config is not None else PluginManager()
 
     sources: dict[str, Callable[[], list[SearchResult]]] = {
         "urlscan": lambda: discover_urlscan(domain, timeout=min(timeout, 12.0), queries=queries),
         "wayback": lambda: discover_wayback(domain, timeout=timeout),
         "live": lambda: discover_live(domain, timeout=min(timeout, 12.0)),
     }
+    plugin_names: list[str] = []
+    for source_name, source_fn in plugin_manager.sources.items():
+        if source_name in sources:
+            continue
+        plugin_names.append(source_name)
+        sources[source_name] = (
+            lambda fn=source_fn: call_plugin_source(fn, domain, config, timeout, queries)
+        )
 
     def run(name: str, fn: Callable[[], list[SearchResult]]) -> tuple[str, list[SearchResult], dict[str, Any]]:
         source_started = time.monotonic()
@@ -544,14 +556,14 @@ def discover_inventory(target: str, config: Config | None = None, *, timeout: fl
                               "elapsed": round(time.monotonic() - source_started, 2)}
 
     outcomes: dict[str, tuple[list[SearchResult], dict[str, Any]]] = {}
-    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, len(sources))) as pool:
         futures = [pool.submit(run, name, fn) for name, fn in sources.items()]
         for future in futures:
             name, entries, status = future.result()
             outcomes[name] = (entries, status)
 
     ordered_groups: list[tuple[str, list[SearchResult]]] = []
-    for name in ("live", "urlscan", "wayback"):
+    for name in ("live", "urlscan", "wayback") + tuple(plugin_names):
         entries, status = outcomes.get(name, ([], {"ok": False, "count": 0, "error": "no result", "elapsed": 0.0}))
         result.sources[name] = status
         ordered_groups.append((name, entries))

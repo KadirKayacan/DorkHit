@@ -6,7 +6,17 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 # Target scans (keyless URL discovery + local dork matching + HTTP verification)
 "$DORKHIT" scan example.com --dry-run
 "$DORKHIT" scan example.com --show 25
+"$DORKHIT" scan example.com --suggest --profile quick
 "$DORKHIT" scan owasp.org --profile full --no-verify --show 40
+
+# Smart suggestions and continuous monitoring
+"$DORKHIT" suggest example.com --discover
+"$DORKHIT" monitor example.com --fail-on-new
+"$DORKHIT" diff last second-last 2>/dev/null || true
+
+# Plugins
+"$DORKHIT" plugins list
+"$DORKHIT" plugins validate examples/plugins/example_plugin.py
 
 # Multi-target and target list scans
 "$DORKHIT" scan -t example.com -t example.org --workers 4
@@ -32,6 +42,7 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 "$DORKHIT" results last --verdict confirmed --snippets
 "$DORKHIT" scan --resume last
 "$DORKHIT" report last -f html --open
+"$DORKHIT" report last -f sarif -o findings.sarif
 
 # Dork catalog and health check
 "$DORKHIT" dorks update

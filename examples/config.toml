@@ -9,14 +9,28 @@ verify = true             # fetch matched URLs and attach evidence-based verdict
 verify_limit = 80         # max results verified per scan
 auto_report = true        # write HTML/JSON/CSV/MD reports automatically
 insecure = false          # disable TLS verification for verification fetches
+suggest = false           # include smart target-specific dork suggestions in scans
+suggest_limit = 10        # max suggestions added by --suggest / general.suggest
 
 [keys]
 google_api_key = ""       # optional: Google Programmable Search API key
 google_cx = ""            # optional: Programmable Search Engine ID (cx)
+bing_api_key = ""         # optional: Bing Web Search API v7 key
+brave_api_key = ""        # optional: Brave Search API key
 virustotal_api_key = ""   # optional: VirusTotal subdomain source (recon)
 otx_api_key = ""          # optional: AlienVault OTX passive DNS (recon)
 nvd_api_key = ""          # optional: higher NVD rate limit for CVE verification
 
+[search]
+searx_url = ""            # optional: self-hosted SearXNG base URL (JSON enabled)
+searx_api_key = ""        # optional: bearer token for SearXNG
+bing_market = "en-US"     # Bing market
+brave_country = "us"      # Brave country code
+
+[plugins]
+paths = []                # extra plugin files/directories (workspace plugins/ is auto-loaded)
+
 [output]
 format = "table"
 report_formats = ["html", "json", "csv", "md"]
+# Add "sarif" to also write SARIF 2.1.0 automatically (or use --formats).

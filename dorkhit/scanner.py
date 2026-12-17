@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy as _copy
 import re
 import threading
 import time
@@ -20,6 +21,9 @@ from .query import (
     apply_exclusions, extract_query_info, normalize_query_text, scope_query_items, validate_query,
 )
 from .report import build_report_data, export_scan
+from .search_engines import SearchEngineError, build_search_clients
+from .scoring import priority_score, severity_rank
+from .suggest import generate_suggestions, suggestions_to_query_items
 from .storage import Storage
 from .ui import footer, render_results, render_scan_summary
 from .utils import canonicalize_url, is_search_engine_url, normalize_domain, truncate
@@ -36,6 +40,7 @@ DEFAULT_RUN_OPTIONS: dict[str, Any] = {
     "label": "",
     "auto_report": True,
     "exclude_domains": [],
+    "monitor_baseline": None,
 }
 
 
@@ -51,18 +56,37 @@ class Scanner:
     def __init__(self, config: Config, store: Storage, console: Console | None = None, *,
                  quiet: bool = False, verbose: bool = False,
                  discovery_fn: Callable[..., DiscoveryResult] | None = None,
-                 cse: GoogleCSEClient | None = None):
+                 cse: GoogleCSEClient | None = None,
+                 search_clients: list[Any] | None = None):
         self.config = config
         self.store = store
         self.console = console or Console()
         self.quiet = quiet
         self.verbose = verbose
         self.discovery_fn = discovery_fn or discover_inventory
-        self.cse = cse if cse is not None else GoogleCSEClient(config)
+        if search_clients is not None:
+            self.search_clients = list(search_clients)
+            self.cse = cse if cse is not None else next(
+                (c for c in self.search_clients if str(getattr(c, "name", "google")) == "google"),
+                GoogleCSEClient(config),
+            )
+        elif cse is not None:
+            extras = [c for c in build_search_clients(config) if str(getattr(c, "name", "")) != "google"]
+            self.search_clients = [c for c in [cse, *extras] if getattr(c, "enabled", False)] or [cse]
+            self.cse = cse
+        else:
+            self.cse = GoogleCSEClient(config)
+            self.search_clients = build_search_clients(config)
         self._print_lock = threading.Lock()
         self._cse_lock = threading.Lock()
+        self._engine_disabled: dict[str, str] = {}
         self._cse_disabled = False
         self._cse_disabled_reason = ""
+        self._engine_disabled = {}
+
+    @property
+    def search_enabled(self) -> bool:
+        return any(bool(getattr(client, "enabled", False)) for client in self.search_clients)
 
     # -- output helpers --------------------------------------------------
     def _notify(self, message: str, style: str = "") -> None:
@@ -81,7 +105,7 @@ class Scanner:
 
     # -- query building --------------------------------------------------
     def build_target_queries(self, target: str, profile: str, options: dict[str, Any]) -> tuple[list[QueryItem], dict[str, Any]]:
-        catalog = DorkCatalog(self.config)
+        catalog = DorkCatalog(self.config, plugin_paths=options.get("plugin_paths") or None)
         for path in options.get("dork_files") or []:
             catalog.add_custom_file(path)
         source = str(options.get("source") or "builtin").lower()
@@ -103,6 +127,15 @@ class Scanner:
                 continue
             query = raw if re.search(r"(?:^|\s)site:", raw, re.I) else f"site:{normalize_domain(target)} {raw}"
             items.append(QueryItem(query=normalize_query_text(query), source="extra", title=raw[:60], category="Extra query"))
+
+        suggest_enabled = options.get("suggest")
+        if suggest_enabled is None:
+            suggest_enabled = bool(self.config.get("general.suggest", False))
+        if suggest_enabled:
+            limit = int(options.get("suggest_limit") or self.config.get("general.suggest_limit", 10) or 10)
+            suggestions = generate_suggestions(target, self.config, limit=limit)
+            info["suggestions"] = len(suggestions)
+            items.extend(suggestions_to_query_items(suggestions))
 
         exclusions = list(options.get("exclude_domains") or [])
         valid: list[QueryItem] = []
@@ -181,10 +214,11 @@ class Scanner:
             self._notify(f"Resuming scan #{scan_id}: {len(pending)} pending queries", "cyan")
         else:
             items = list(queries or [])
-            if not target and not self.cse.enabled:
+            if not target and not self.search_enabled:
                 raise ValueError(
-                    "Global web search requires Google CSE keys "
-                    "(dorkhit config set keys.google_api_key=... and keys.google_cx=...). "
+                    "Global web search requires an optional search API "
+                    "(Google CSE keys, Bing, Brave or SearXNG). Configure one with 'dorkhit config set' "
+                    "or environment variables. "
                     "Tip: queries containing site:example.com work without keys via URL discovery."
                 )
             scan_id = self.store.create_scan(kind, target, profile, opts, total_queries=len(items))
@@ -198,8 +232,22 @@ class Scanner:
             if not self.quiet:
                 self._notify(f"Discovering public URLs for {target} (URLScan, Wayback, robots/sitemap/homepage)...", "dim")
             timeout = float(opts.get("timeout") or self.config.get("general.timeout", 15) or 15)
+            discovery_config = self.config
+            extra_plugin_paths = list(opts.get("plugin_paths") or [])
+            if extra_plugin_paths:
+                data = _copy.deepcopy(self.config.data)
+                plugin_section = data.setdefault("plugins", {})
+                configured = plugin_section.get("paths") or []
+                if isinstance(configured, str):
+                    configured = [configured]
+                merged_paths = list(configured)
+                for path in extra_plugin_paths:
+                    if path not in merged_paths:
+                        merged_paths.append(path)
+                plugin_section["paths"] = merged_paths
+                discovery_config = Config(data, self.config.home, self.config.config_file)
             try:
-                discovered = self.discovery_fn(target, self.config, timeout=timeout,
+                discovered = self.discovery_fn(target, discovery_config, timeout=timeout,
                                                queries=[q["query"] for q in pending])
             except Exception as exc:
                 discovered = DiscoveryResult(target=target)
@@ -215,7 +263,7 @@ class Scanner:
                                  f"{len(discovered.entries)} unique URLs collected")
             if not self.quiet:
                 parts = []
-                for name in ("live", "urlscan", "wayback"):
+                for name in discovered.sources:
                     status = discovered.sources.get(name)
                     if status is None:
                         continue
@@ -302,6 +350,13 @@ class Scanner:
                     for name, st in discovered.sources.items()
                 },
             }
+        baseline = opts.get("monitor_baseline")
+        if baseline is not None and int(baseline) != scan_id:
+            try:
+                from .monitor import diff_scans
+                stats["changes"] = diff_scans(self.store, int(baseline), scan_id)
+            except Exception:
+                pass
         total_queries = sum(queries_state.values())
         done_queries = sum(v for k, v in queries_state.items() if k in ("done", "blocked", "error", "skipped"))
         results_total = len(self.store.get_results(scan_id))
@@ -341,6 +396,7 @@ class Scanner:
         local: dict[str, SearchResult] = {}
         sources: list[str] = []
         errors: list[str] = []
+        query_severity = str(qrow.get("severity") or "medium").lower()
 
         def add_results(new_results: list[SearchResult]) -> None:
             for result in new_results:
@@ -351,6 +407,11 @@ class Scanner:
                 key = canonicalize_url(result.url) or result.url
                 result.metadata.setdefault("query", query)
                 result.metadata.setdefault("seen_in", [result.engine])
+                previous = str(result.metadata.get("severity") or "low")
+                if severity_rank(query_severity) > severity_rank(previous):
+                    result.metadata["severity"] = query_severity
+                else:
+                    result.metadata.setdefault("severity", previous)
                 for label in [result.engine] + list(result.metadata.get("seen_in") or []):
                     if label and label not in sources:
                         sources.append(label)
@@ -364,25 +425,34 @@ class Scanner:
             if discovered is not None:
                 matched = match_inventory(query, discovered.entries, limit=limit)
                 add_results(matched)
-            if self.cse.enabled and (not limit or len(local) < limit):
+            for client in self.search_clients:
+                if not getattr(client, "enabled", False):
+                    continue
+                if limit and len(local) >= limit:
+                    break
+                engine_name = str(getattr(client, "name", "google") or "google")
                 with self._cse_lock:
-                    disabled = self._cse_disabled
-                    disabled_reason = self._cse_disabled_reason
-                if disabled:
-                    if disabled_reason:
-                        self.store.add_event(scan_id, query_id, "google", "info",
-                                             f"skipped: {disabled_reason}")
-                else:
-                    remaining = (limit - len(local)) if limit else 10
-                    try:
-                        cse_results = self.cse.search(query, limit=min(10, max(1, remaining)))
-                        add_results(cse_results)
-                    except GoogleCSEError as exc:
-                        message = str(exc)
-                        errors.append(f"google: {message}")
-                        self.store.add_event(scan_id, query_id, "google", "error", message)
-                        if any(token in message.lower() for token in ("quota", "forbidden", "not configured")):
-                            with self._cse_lock:
+                    disabled_reason = self._engine_disabled.get(engine_name, "")
+                if disabled_reason:
+                    self.store.add_event(scan_id, query_id, engine_name, "info",
+                                         f"skipped: {disabled_reason}")
+                    continue
+                remaining = (limit - len(local)) if limit else 10
+                try:
+                    engine_results = client.search(query, limit=min(10, max(1, remaining)))
+                    add_results(engine_results)
+                except (GoogleCSEError, SearchEngineError) as exc:
+                    message = str(exc)
+                    errors.append(f"{engine_name}: {message}")
+                    self.store.add_event(scan_id, query_id, engine_name, "error", message)
+                    low_message = message.lower()
+                    if any(token in low_message for token in (
+                        "quota", "forbidden", "not configured", "unauthorized", "rate limited",
+                        "invalid api key", "insufficient",
+                    )):
+                        with self._cse_lock:
+                            self._engine_disabled[engine_name] = message
+                            if engine_name == "google":
                                 self._cse_disabled = True
                                 self._cse_disabled_reason = message
         except Exception as exc:
@@ -433,11 +503,11 @@ def print_scan_result(store: Storage, summary: ScanSummary, console: Console, *,
     if results and show_results:
         verdict_rank = {"confirmed": 0, "probable": 1, "informational": 2, "not_confirmed": 3, "error": 4}
 
-        def rank(row: dict[str, Any]) -> int:
+        def rank(row: dict[str, Any]) -> tuple[int, int, int]:
             verification = ((row.get("metadata") or {}).get("verification") or {})
             validation = verification.get("validation") if isinstance(verification, dict) else None
             verdict = str((validation or {}).get("verdict") or "unverified")
-            return verdict_rank.get(verdict, 5)
+            return (-int(row.get("priority_score") or priority_score(row)), verdict_rank.get(verdict, 5), 0)
 
         results = sorted(results, key=rank)
         console.print()

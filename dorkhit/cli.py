@@ -25,9 +25,14 @@ from .query import extract_query_info, search_url, validate_query
 from .recon import run_recon
 from .report import export_scan, write_single_report
 from .scanner import Scanner, print_scan_result
+from .scoring import enrich_result
+from .search_engines import describe_search_clients, search_engines_available
 from .storage import Storage
+from .monitor import diff_scans, has_important_changes
+from .plugins import load_plugins
+from .suggest import generate_suggestions
 from .ui import (
-    banner, footer, print_json, render_cves, render_dorks_table, render_queries_table,
+    banner, footer, print_json, render_changes, render_cves, render_dorks_table, render_queries_table,
     render_recon, render_results, render_scans_table, render_validation,
 )
 from .utils import beautiful_host, normalize_domain, truncate
@@ -37,7 +42,10 @@ Examples:
   dorkhit scan example.com                         target exposure scan (default profile: quick)
   dorkhit scan example.com --profile full --verify
   dorkhit search 'site:example.com ext:env'        target-scoped dork (no API key needed)
-  dorkhit search 'intitle:"index of" "parent directory"'   global dork (uses Google CSE)
+  dorkhit search 'intitle:"index of" "parent directory"'   global dork (uses configured search API)
+  dorkhit monitor example.com                      scan and diff against previous snapshot
+  dorkhit diff 3 4                                 compare two stored scans
+  dorkhit suggest example.com --discover           target-specific dork suggestions
   dorkhit recon example.com --brute                subdomains, DNS, live hosts, TLS
   dorkhit cve CVE-2024-3400                        verify a CVE (NVD + KEV + EPSS)
   dorkhit results last --verdict confirmed         filter stored results
@@ -82,12 +90,14 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None,
                         help="Fetch matched URLs and attach evidence-based verdicts (default: on)")
     parser.add_argument("-o", "--output-dir", default=None, help="Directory for report files")
-    parser.add_argument("--formats", default=None, help="Report formats: html,json,jsonl,csv,md,txt or all")
+    parser.add_argument("--formats", default=None, help="Report formats: html,json,jsonl,csv,md,txt,sarif or all")
     parser.add_argument("--no-report", action="store_true", help="Do not write report files automatically")
     parser.add_argument("-s", "--silent", action="store_true", help="Print only result URLs")
     parser.add_argument("--json", dest="json_output", action="store_true", help="Machine-readable JSON output")
     parser.add_argument("--show", type=int, default=15, help="Results shown on screen (default: 15)")
     parser.add_argument("--snippets", action="store_true", help="Show snippets under each result")
+    parser.add_argument("--plugin", action="append", default=None, metavar="PATH",
+                        help="Extra plugin file or directory to load (repeatable)")
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +125,8 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
     verify = bool(cfg.get("general.verify", True)) if verify_arg is None else bool(verify_arg)
     limit_arg = getattr(args, "limit_per_query", None)
     limit = int(cfg.get("general.limit_per_query", 50) or 50) if limit_arg is None else int(limit_arg)
+    suggest_arg = getattr(args, "suggest", None)
+    suggest = bool(cfg.get("general.suggest", False)) if suggest_arg is None else bool(suggest_arg)
     return {
         "workers": int(getattr(args, "workers", None) or cfg.get("general.workers", 3) or 3),
         "timeout": float(getattr(args, "timeout", None) or cfg.get("general.timeout", 15) or 15),
@@ -126,6 +138,9 @@ def build_run_options(args: argparse.Namespace, cfg: Config) -> dict[str, Any]:
         "report_formats": formats,
         "auto_report": (not bool(getattr(args, "no_report", False))) and bool(cfg.get("general.auto_report", True)),
         "target": "",
+        "suggest": suggest,
+        "suggest_limit": int(cfg.get("general.suggest_limit", 10) or 10),
+        "plugin_paths": [str(p) for p in (getattr(args, "plugin", None) or []) if str(p).strip()],
         "exclude_domains": [d.strip() for d in (getattr(args, "exclude_domain", None) or []) if d.strip()],
     }
 
@@ -200,7 +215,7 @@ def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
             ctx.console.print("No valid queries left.", markup=False)
             return 2
         # Target-scoped queries run through keyless URL discovery. A single
-        # site: domain is enough; global queries require Google CSE keys.
+        # site: domain is enough; global queries require a search API.
         site_domains: list[str] = []
         for item in items:
             info = extract_query_info(item.query)
@@ -209,19 +224,20 @@ def cmd_search(args: argparse.Namespace, ctx: Ctx) -> int:
                 if domain and domain not in site_domains:
                     site_domains.append(domain)
         target = site_domains[0] if len(site_domains) == 1 else ""
-        if not target and not GoogleCSEClient(ctx.cfg).enabled:
+        if not target and not search_engines_available(ctx.cfg):
             ctx.console.print(
-                "Global web search requires Google CSE keys. Configure them with:\n"
-                "  dorkhit config set keys.google_api_key=YOUR_KEY\n"
-                "  dorkhit config set keys.google_cx=YOUR_CX\n"
+                "Global web search requires an optional search API (Google CSE keys, Bing, Brave or SearXNG). "
+                "Configure one with:\n"
+                "  dorkhit config set keys.google_api_key=YOUR_KEY && dorkhit config set keys.google_cx=YOUR_CX\n"
+                "  dorkhit config set keys.bing_api_key=YOUR_KEY   # or keys.brave_api_key / search.searx_url\n"
                 "Tip: target-scoped queries such as \"site:example.com ext:env\" work without any key.",
                 markup=False,
             )
             return 2
-        if len(site_domains) > 1 and not GoogleCSEClient(ctx.cfg).enabled:
+        if len(site_domains) > 1 and not search_engines_available(ctx.cfg):
             ctx.console.print(
                 "Queries reference multiple different site: domains. Run one site per command "
-                "or configure Google CSE keys for cross-site queries.",
+                "or configure a search API (Google CSE keys, Bing, Brave or SearXNG) for cross-site queries.",
                 markup=False,
             )
             return 2
@@ -373,8 +389,9 @@ def cmd_dorks(args: argparse.Namespace, ctx: Ctx) -> int:
             return 0
         updated = catalog.ghdb_meta.get("updated_at")
         updated_text = time.strftime("%Y-%m-%d %H:%M", time.localtime(updated)) if updated else "not downloaded yet"
-        ctx.console.print(f"Built-in dorks: {stats['builtin']} · Custom: {stats['custom']} · GHDB: {stats['ghdb']} "
-                          f"(updated: {updated_text}) · Total: {stats['total']} · Categories: {stats['categories']}", markup=False)
+        ctx.console.print(f"Built-in dorks: {stats['builtin']} · Custom: {stats['custom']} · Plugin: {stats.get('plugin', 0)} · "
+                          f"GHDB: {stats['ghdb']} (updated: {updated_text}) · Total: {stats['total']} · "
+                          f"Categories: {stats['categories']}", markup=False)
         table = Table(title="Profiles", header_style="bold cyan")
         table.add_column("Profile", no_wrap=True)
         table.add_column("Dorks", justify="right", no_wrap=True)
@@ -521,6 +538,155 @@ def cmd_recon(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+def _monitor_run_options(args: argparse.Namespace, ctx: Ctx) -> dict[str, Any]:
+    options = build_run_options(args, ctx.cfg)
+    options.update({
+        "dork_files": list(getattr(args, "dork_file", None) or []),
+        "category": getattr(args, "category", None),
+        "severity": getattr(args, "severity", None),
+        "source": getattr(args, "source", "builtin"),
+        "extra_queries": list(getattr(args, "extra_query", None) or []),
+    })
+    return options
+
+
+def cmd_monitor(args: argparse.Namespace, ctx: Ctx) -> int:
+    targets = _load_scan_targets(getattr(args, "target", None), getattr(args, "target_pos", None), None)
+    if not targets:
+        ctx.console.print("A target is required, e.g.: dorkhit monitor example.com", markup=False)
+        return 2
+    quiet = bool(args.silent or args.json_output)
+    store = _open_store(ctx.cfg)
+    try:
+        scanner = Scanner(ctx.cfg, store, console=ctx.console, quiet=quiet,
+                          verbose=bool(getattr(args, "verbose", False)))
+        explicit_baseline = None
+        if getattr(args, "compare", None):
+            explicit_baseline = _resolve_scan_id(store, args.compare)
+        summaries: list[ScanSummary] = []
+        changes_list: list[dict[str, Any] | None] = []
+        exit_code = 0
+        for target in targets:
+            baseline = explicit_baseline
+            if baseline is None:
+                previous = store.find_previous_scan(target)
+                baseline = int(previous["id"]) if previous else None
+            options = _monitor_run_options(args, ctx)
+            options["monitor_baseline"] = baseline
+            summary = scanner.scan_target(target, args.profile, options)
+            summaries.append(summary)
+            changes = summary.stats.get("changes")
+            changes_list.append(changes)
+            if getattr(args, "fail_on_new", False) and has_important_changes(changes):
+                exit_code = 2
+        if args.json_output:
+            if len(summaries) == 1:
+                payload: Any = {
+                    "summary": summaries[0].to_dict(),
+                    "results": store.get_results(summaries[0].scan_id),
+                    "changes": changes_list[0],
+                    "output_files": summaries[0].output_files,
+                }
+            else:
+                payload = {"scans": [
+                    {"summary": s.to_dict(), "results": store.get_results(s.scan_id),
+                     "changes": c, "output_files": s.output_files}
+                    for s, c in zip(summaries, changes_list)
+                ]}
+            print_json(payload)
+            return exit_code
+        if args.silent:
+            seen: set[str] = set()
+            for summary, changes in zip(summaries, changes_list):
+                if changes:
+                    for entry in (changes.get("added") or []) + (changes.get("changed") or []):
+                        url = str(entry.get("url") or "")
+                        if url and url not in seen:
+                            seen.add(url)
+                            print(url)
+                else:
+                    for row in store.get_results(summary.scan_id):
+                        url = row.get("url") or ""
+                        if url and url not in seen:
+                            seen.add(url)
+                            print(url)
+            return exit_code
+        for summary, changes in zip(summaries, changes_list):
+            print_scan_result(store, summary, ctx.console, show_results=int(args.show or 15),
+                              show_snippet=bool(args.snippets))
+            ctx.console.print()
+            render_changes(ctx.console, changes)
+        footer(ctx.console)
+        return exit_code
+    finally:
+        store.close()
+
+
+def cmd_diff(args: argparse.Namespace, ctx: Ctx) -> int:
+    store = _open_store(ctx.cfg)
+    try:
+        old_id = _resolve_scan_id(store, args.old_scan)
+        new_id = _resolve_scan_id(store, args.new_scan or "last")
+        if old_id == new_id:
+            ctx.console.print("Both scans are the same; choose two different scan IDs.", markup=False)
+            return 2
+        changes = diff_scans(store, old_id, new_id)
+        if args.json_output:
+            print_json(changes)
+        else:
+            render_changes(ctx.console, changes)
+            footer(ctx.console)
+        if getattr(args, "fail_on_new", False) and has_important_changes(changes):
+            return 2
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_suggest(args: argparse.Namespace, ctx: Ctx) -> int:
+    from .discovery import discover_inventory
+    from .ui import render_suggestions
+
+    targets: list[str] = []
+    for raw in getattr(args, "target_pos", None) or []:
+        host = _host_value(raw)
+        if host and host not in targets:
+            targets.append(host)
+    if not targets:
+        ctx.console.print("A target is required, e.g.: dorkhit suggest example.com", markup=False)
+        return 2
+    limit = max(1, int(getattr(args, "limit", 15) or 15))
+    all_payload: list[dict[str, Any]] = []
+    for target in targets:
+        inventory = None
+        discovery_note = ""
+        if getattr(args, "discover", False):
+            try:
+                discovered = discover_inventory(
+                    target, ctx.cfg,
+                    timeout=float(ctx.cfg.get("general.timeout", 15) or 15), queries=[],
+                )
+                inventory = discovered.entries
+                ok_sources = [name for name, st in discovered.sources.items() if st.get("ok")]
+                discovery_note = f"{len(inventory)} URLs seen in {', '.join(ok_sources) or 'no source'}"
+            except Exception as exc:
+                discovery_note = f"discovery failed: {exc}"
+        suggestions = generate_suggestions(target, ctx.cfg, inventory=inventory, limit=limit)
+        if getattr(args, "json_output", False):
+            all_payload.append({"target": target, "discovery": discovery_note,
+                                "count": len(suggestions),
+                                "suggestions": [s.to_dict() for s in suggestions]})
+        else:
+            if discovery_note:
+                ctx.console.print(f"Discovery: {discovery_note}", markup=False)
+            render_suggestions(ctx.console, suggestions, target)
+    if getattr(args, "json_output", False):
+        print_json(all_payload[0] if len(all_payload) == 1 else all_payload)
+    else:
+        footer(ctx.console)
+    return 0
+
+
 def cmd_cve(args: argparse.Namespace, ctx: Ctx) -> int:
     ids: list[str] = []
     for raw in getattr(args, "ids", None) or []:
@@ -598,8 +764,20 @@ def cmd_results(args: argparse.Namespace, ctx: Ctx) -> int:
                 footer(ctx.console)
             return 0
         scan_id = _resolve_scan_id(store, args.scan)
-        rows = store.get_results(scan_id, engine=args.source, domain=args.domain, status=args.status,
-                                 source_kind=args.source_kind, limit=None)
+        query_severity = {q.get("id"): q.get("severity") for q in store.get_queries(scan_id)}
+        rows = [
+            enrich_result(row, query_severity.get(row.get("query_id")))
+            for row in store.get_results(scan_id, engine=args.source, domain=args.domain, status=args.status,
+                                         source_kind=args.source_kind, limit=None)
+        ]
+        if getattr(args, "severity", None):
+            wanted_severity = str(args.severity).lower()
+            rows = [row for row in rows if str(row.get("severity") or "low").lower() == wanted_severity]
+        if getattr(args, "min_priority", None) is not None:
+            threshold = int(args.min_priority)
+            rows = [row for row in rows if int(row.get("priority_score") or 0) >= threshold]
+        if getattr(args, "sort", "default") == "priority":
+            rows = sorted(rows, key=lambda row: (-int(row.get("priority_score") or 0), str(row.get("url") or "")))
         if args.verdict:
             wanted = args.verdict.lower()
             filtered = []
@@ -679,6 +857,53 @@ def cmd_config(args: argparse.Namespace, ctx: Ctx) -> int:
     return 2
 
 
+def cmd_plugins(args: argparse.Namespace, ctx: Ctx) -> int:
+    sub = getattr(args, "plugins_command", None)
+    if sub == "validate":
+        path = getattr(args, "path", None)
+        if not path:
+            ctx.console.print("A plugin path is required.", markup=False)
+            return 2
+        manager = load_plugins(ctx.cfg, extra_paths=[path], include_workspace=False)
+        if getattr(args, "json_output", False):
+            print_json(manager.to_dict())
+        else:
+            ctx.console.print(f"Plugin validation: {path}", markup=False)
+            if not manager.plugins and manager.errors:
+                for err in manager.errors:
+                    ctx.console.print(f"  error: {err.get('error')}", markup=False)
+            for plugin in manager.plugins:
+                state = "ok" if not plugin.errors else "warning"
+                ctx.console.print(
+                    f"  [{state}] {plugin.name} v{plugin.version} · dorks={len(plugin.dorks)} · "
+                    f"sources={', '.join(plugin.sources) or '-'}", markup=False)
+                for err in plugin.errors:
+                    ctx.console.print(f"      {err}", markup=False)
+            footer(ctx.console)
+        return 0 if manager.plugins and not manager.errors and all(not p.errors for p in manager.plugins) else 1
+    manager = load_plugins(ctx.cfg, extra_paths=getattr(args, "plugin", None) or None)
+    if getattr(args, "json_output", False):
+        print_json(manager.to_dict())
+        return 0
+    if not manager.plugins and not manager.errors:
+        ctx.console.print("No plugins loaded. Add Python files to ~/.dorkhit/plugins/ or use --plugin PATH.", markup=False)
+        footer(ctx.console)
+        return 0
+    ctx.console.print(f"Plugins: {len(manager.plugins)} · dorks {len(manager.dorks)} · sources {len(manager.sources)}", markup=False)
+    for plugin in manager.plugins:
+        ctx.console.print(
+            f"  {plugin.name} v{plugin.version} · dorks={len(plugin.dorks)} · "
+            f"sources={', '.join(plugin.sources) or '-'} · {plugin.path}", markup=False)
+        if plugin.description:
+            ctx.console.print(f"    {plugin.description}", markup=False)
+        for err in plugin.errors:
+            ctx.console.print(f"    warning: {err}", markup=False)
+    for err in manager.errors:
+        ctx.console.print(f"  error ({err.get('path')}): {err.get('error')}", markup=False)
+    footer(ctx.console)
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     cfg = ctx.cfg
     import importlib.util
@@ -691,8 +916,13 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
             return False
 
     cse = GoogleCSEClient(cfg)
+    engines = describe_search_clients(cfg)
+    plugin_manager = load_plugins(cfg)
     keys = {
         "google_cse": cse.enabled,
+        "bing_api_key": bool(cfg.secret("keys.bing_api_key")),
+        "brave_api_key": bool(cfg.secret("keys.brave_api_key")),
+        "searxng": engines["searxng"]["enabled"],
         "virustotal_api_key": bool(cfg.secret("keys.virustotal_api_key")),
         "otx_api_key": bool(cfg.secret("keys.otx_api_key")),
         "nvd_api_key": bool(cfg.secret("keys.nvd_api_key")),
@@ -714,8 +944,11 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
             internet_detail = f"HTTP {response.status_code}"
         except Exception as exc:
             internet_detail = f"{type(exc).__name__}: {exc}"[:120]
+    discovery_sources = ["urlscan", "wayback", "robots/sitemap/homepage"] + sorted(plugin_manager.sources)
     payload = {"info": info, "deps": optional, "keys": keys,
-               "discovery": ["urlscan", "wayback", "robots/sitemap/homepage"],
+               "discovery": discovery_sources,
+               "plugins": plugin_manager.to_dict(),
+               "search_engines": engines,
                "internet": {"ok": internet, "detail": internet_detail}}
     if args.json_output:
         print_json(payload)
@@ -730,12 +963,17 @@ def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     table.add_row("Config", f"{info['config']} ({'present' if cfg.config_file.exists() else 'not created'})")
     table.add_row("Internet", f"{'OK' if internet else 'NO'} ({internet_detail})")
     table.add_row("Keyless target discovery", "URLScan · Wayback · robots.txt · sitemap · homepage links")
-    table.add_row("Google CSE (global search)", "configured" if cse.enabled else
-                  "not configured (optional: set keys.google_api_key + keys.google_cx)")
+    enabled_engines = [name for name, info in engines.items() if info["enabled"]]
+    table.add_row("Search APIs (global search)", ", ".join(enabled_engines) if enabled_engines else
+                  "not configured (optional: Google CSE keys, Bing, Brave or SearXNG)")
     table.add_row("API keys", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in keys.items()))
+    table.add_row("Plugins", f"{len(plugin_manager.plugins)} plugin(s), {len(plugin_manager.dorks)} dork(s), "
+                  f"{len(plugin_manager.sources)} source(s)"
+                  if plugin_manager.plugins else "none loaded (add files to ~/.dorkhit/plugins or use --plugin)")
     ctx.console.print(table)
     ctx.console.print("Target scans (dorkhit scan) and site-scoped searches work without any API key. "
-                      "Global search (no site: filter) uses Google CSE when keys are configured.", markup=False)
+                      "Global search (no site: filter) uses any configured search API "
+                      "(Google CSE, Bing, Brave or SearXNG).", markup=False)
     footer(ctx.console)
     return 0
 
@@ -765,18 +1003,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target-file", default=None, metavar="FILE", help="Target list file or recon JSON")
     p.add_argument("--profile", default="quick",
                    help="Profile: quick (default), bugbounty, osint, admin, exposed, creds, devops, full, ghdb")
-    p.add_argument("--source", default="builtin", choices=["builtin", "custom", "ghdb", "all"], help="Dork source (default: builtin)")
+    p.add_argument("--source", default="builtin", choices=["builtin", "custom", "plugin", "ghdb", "all"], help="Dork source (default: builtin)")
     p.add_argument("--category", default=None, help="Category filter")
     p.add_argument("--severity", default=None, choices=["low", "medium", "high", "critical"], help="Severity filter")
     p.add_argument("--dork-file", action="append", default=[], help="Custom dork file (.txt/.json/.jsonl)")
     p.add_argument("-q", "--extra-query", action="append", default=[], help="Extra query scoped to target")
     p.add_argument("--dry-run", action="store_true", help="Only show generated queries")
+    p.add_argument("--suggest", action=argparse.BooleanOptionalAction, default=None,
+                   help="Also add smart target-specific dork suggestions to the scan")
     p.add_argument("--resume", default=None, metavar="SCAN", help="Resume an interrupted scan (ID or 'last')")
     add_run_options(p)
     p.set_defaults(func=cmd_scan)
 
     # search
-    p = new_sub("search", "Run dork queries: keyless for site:target queries, Google CSE for global queries")
+    p = new_sub("search", "Run dork queries: keyless for site:target queries, search API for global queries")
     p.add_argument("query_pos", nargs="*", help="Dork query (positional)")
     p.add_argument("-q", "--query", action="append", default=[], help="Dork query (repeatable; stdin also accepted)")
     add_run_options(p)
@@ -801,6 +1041,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_recon)
 
+    # monitor
+    p = new_sub("monitor", "Scan a target and diff the results against the previous snapshot (continuous exposure monitoring)")
+    p.add_argument("target_pos", nargs="*", help="Target domain(s), e.g. dorkhit monitor example.com")
+    p.add_argument("-t", "--target", action="append", default=[], metavar="DOMAIN", help="Target domain (repeatable)")
+    p.add_argument("--profile", default="quick",
+                   help="Profile: quick (default), bugbounty, osint, admin, exposed, creds, devops, full, ghdb")
+    p.add_argument("--source", default="builtin", choices=["builtin", "custom", "plugin", "ghdb", "all"], help="Dork source (default: builtin)")
+    p.add_argument("--category", default=None, help="Category filter")
+    p.add_argument("--severity", default=None, choices=["low", "medium", "high", "critical"], help="Severity filter")
+    p.add_argument("--dork-file", action="append", default=[], help="Custom dork file (.txt/.json/.jsonl)")
+    p.add_argument("-q", "--extra-query", action="append", default=[], help="Extra query scoped to target")
+    p.add_argument("--compare", default=None, metavar="SCAN", help="Compare against a specific stored scan (ID or 'last'); default: previous scan of same target")
+    p.add_argument("--fail-on-new", action="store_true",
+                   help="Exit with code 2 when new or changed high/critical priority findings appear")
+    add_run_options(p)
+    p.set_defaults(func=cmd_monitor)
+
+    # diff
+    p = new_sub("diff", "Compare two stored scans and show added, removed and changed results")
+    p.add_argument("old_scan", help="Older scan ID (or 'last')")
+    p.add_argument("new_scan", nargs="?", default="last", help="Newer scan ID or 'latest'/'last' (default: last)")
+    p.add_argument("--fail-on-new", action="store_true", help="Exit with code 2 on high/critical new or changed findings")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.set_defaults(func=cmd_diff)
+
+    # suggest
+    p = new_sub("suggest", "Smart target-specific dork suggestions based on brand, TLD and observed tech")
+    p.add_argument("target_pos", nargs="+", help="Target domain(s), e.g. dorkhit suggest example.com")
+    p.add_argument("--discover", action="store_true",
+                   help="Run passive URL discovery first and tailor suggestions to observed technology/paths")
+    p.add_argument("--limit", type=int, default=15, help="Max suggestions per target (default: 15)")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.set_defaults(func=cmd_suggest)
+
     # cve
     p = new_sub("cve", "Verify CVE IDs against NVD, CISA KEV and EPSS")
     p.add_argument("ids", nargs="*", help="CVE IDs, e.g. CVE-2024-3400 (comma separated or repeated)")
@@ -820,16 +1094,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-kind", default=None, help="Source kind: search, archive, index, live")
     p.add_argument("--verdict", default=None, choices=["confirmed", "probable", "informational", "not_confirmed", "error", "unverified"],
                    help="Validation verdict filter")
+    p.add_argument("--severity", default=None, choices=["low", "medium", "high", "critical"],
+                   help="Effective severity filter (after validation)")
+    p.add_argument("--min-priority", type=int, default=None, help="Minimum priority score (0-100)")
+    p.add_argument("--sort", default="default", choices=["default", "priority"], help="Result sort order")
     p.add_argument("--urls-only", action="store_true", help="Print URLs only")
     p.add_argument("--snippets", action="store_true", help="Show snippets")
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_results)
 
     # report
-    p = new_sub("report", "Export a stored scan report (html/json/csv/md/txt/jsonl)")
+    p = new_sub("report", "Export a stored scan report (html/json/jsonl/csv/md/txt/sarif)")
     p.add_argument("scan", nargs="?", default="last", help="Scan ID or 'last' (default)")
-    p.add_argument("-f", "--format", default=None, help="Single format: html,json,jsonl,csv,md,txt (default: html)")
-    p.add_argument("--formats", default=None, help="Comma-separated formats or all")
+    p.add_argument("-f", "--format", default=None, help="Single format: html,json,jsonl,csv,md,txt,sarif (default: html)")
+    p.add_argument("--formats", default=None, help="Comma-separated formats (html,json,jsonl,csv,md,txt,sarif) or all")
     p.add_argument("-o", "--output", default=None, help="Output file (single format) or directory (multiple formats)")
     p.add_argument("--open", action="store_true", help="Open the HTML report in a browser")
     p.add_argument("--json", dest="json_output", action="store_true")
@@ -843,14 +1121,14 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--profile", default=None)
     dp.add_argument("--category", default=None)
     dp.add_argument("--severity", default=None, choices=["low", "medium", "high", "critical"])
-    dp.add_argument("--source", default="all", choices=["all", "builtin", "custom", "ghdb"])
+    dp.add_argument("--source", default="all", choices=["all", "builtin", "custom", "plugin", "ghdb"])
     dp.add_argument("--search", default=None, help="Text filter")
     dp.add_argument("--limit", type=int, default=50)
     dp.add_argument("--json", dest="json_output", action="store_true")
     dp.set_defaults(func=cmd_dorks)
     dp = dsub.add_parser("stats", help="Catalog statistics")
     add_global_flags(dp, suppress=True)
-    dp.add_argument("--source", default="builtin", choices=["all", "builtin", "custom", "ghdb"])
+    dp.add_argument("--source", default="builtin", choices=["all", "builtin", "custom", "plugin", "ghdb"])
     dp.add_argument("--json", dest="json_output", action="store_true")
     dp.set_defaults(func=cmd_dorks)
     dp = dsub.add_parser("show", help="Show one dork and validate it")
@@ -866,7 +1144,7 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--profile", default=None)
     dp.add_argument("--category", default=None)
     dp.add_argument("--severity", default=None, choices=["low", "medium", "high", "critical"])
-    dp.add_argument("--source", default="builtin", choices=["all", "builtin", "custom", "ghdb"])
+    dp.add_argument("--source", default="builtin", choices=["all", "builtin", "custom", "plugin", "ghdb"])
     dp.add_argument("--search", default=None)
     dp.add_argument("--format", default="txt", choices=["txt", "json", "jsonl"])
     dp.add_argument("-o", "--output", default=None)
@@ -898,6 +1176,23 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--force", action="store_true")
     cp.set_defaults(func=cmd_config)
     p.set_defaults(func=lambda args, ctx: (p.print_help(), 0)[1])
+
+    # plugins
+    p = new_sub("plugins", "Manage local plugins (custom dorks and discovery sources)")
+    psub = p.add_subparsers(dest="plugins_command", metavar="SUBCOMMAND")
+    pp = psub.add_parser("list", help="List loaded plugins")
+    add_global_flags(pp, suppress=True)
+    pp.add_argument("--plugin", action="append", default=None, metavar="PATH", help="Extra plugin path (repeatable)")
+    pp.add_argument("--json", dest="json_output", action="store_true")
+    pp.set_defaults(func=cmd_plugins)
+    pp = psub.add_parser("validate", help="Validate a plugin file or directory")
+    add_global_flags(pp, suppress=True)
+    pp.add_argument("path", help="Plugin file or directory")
+    pp.add_argument("--json", dest="json_output", action="store_true")
+    pp.set_defaults(func=cmd_plugins)
+    p.add_argument("--plugin", action="append", default=None, metavar="PATH", help="Extra plugin path (repeatable)")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.set_defaults(func=cmd_plugins)
 
     # doctor
     p = new_sub("doctor", "System, dependency, API key and internet check")

@@ -11,6 +11,7 @@ from typing import Any, Iterable
 
 from .models import QueryItem, SearchResult
 from .utils import canonicalize_url
+from .scoring import severity_rank
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans (
@@ -255,6 +256,24 @@ class Storage:
                 row = self._conn.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 1").fetchone()
         return self._scan_row(row)
 
+    def find_previous_scan(self, target: str, *, exclude_scan_id: int | None = None,
+                           statuses: Iterable[str] = ("done", "completed")) -> dict[str, Any] | None:
+        """Finds the most recent completed scan for the same target."""
+        target = str(target or "").strip().lower()
+        if not target:
+            return None
+        status_list = list(statuses)
+        placeholders = ",".join("?" for _ in status_list)
+        params: list[Any] = [target, *status_list]
+        sql = f"SELECT * FROM scans WHERE lower(target) = ? AND status IN ({placeholders})"
+        if exclude_scan_id is not None:
+            sql += " AND id != ?"
+            params.append(int(exclude_scan_id))
+        sql += " ORDER BY id DESC LIMIT 1"
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+        return self._scan_row(row)
+
     def list_scans(self, limit: int = 30) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
@@ -304,6 +323,10 @@ class Storage:
                 merged = dict(old_meta)
                 for key, value in meta.items():
                     if key == "seen_in":
+                        continue
+                    if key == "severity":
+                        if severity_rank(value) > severity_rank(merged.get("severity")):
+                            merged[key] = value
                         continue
                     if key not in merged or merged.get(key) in (None, "", [], {}):
                         merged[key] = value

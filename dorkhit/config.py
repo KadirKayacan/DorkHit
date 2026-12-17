@@ -17,13 +17,26 @@ DEFAULTS: dict[str, Any] = {
         "verify_limit": 80,
         "auto_report": True,
         "insecure": False,
+        "suggest": False,
+        "suggest_limit": 10,
     },
     "keys": {
         "google_api_key": "",
         "google_cx": "",
+        "bing_api_key": "",
+        "brave_api_key": "",
         "virustotal_api_key": "",
         "otx_api_key": "",
         "nvd_api_key": "",
+    },
+    "search": {
+        "searx_url": "",
+        "searx_api_key": "",
+        "bing_market": "en-US",
+        "brave_country": "us",
+    },
+    "plugins": {
+        "paths": [],
     },
     "output": {
         "format": "table",
@@ -36,12 +49,18 @@ ENV_MAP: dict[str, tuple[str, str]] = {
     "GOOGLE_API_KEY": ("keys", "google_api_key"),
     "GOOGLE_CX": ("keys", "google_cx"),
     "GOOGLE_CSE_CX": ("keys", "google_cx"),
+    "BING_API_KEY": ("keys", "bing_api_key"),
+    "BING_SEARCH_API_KEY": ("keys", "bing_api_key"),
+    "BRAVE_API_KEY": ("keys", "brave_api_key"),
+    "BRAVE_SEARCH_API_KEY": ("keys", "brave_api_key"),
+    "SEARX_URL": ("search", "searx_url"),
+    "SEARX_API_KEY": ("search", "searx_api_key"),
     "VIRUSTOTAL_API_KEY": ("keys", "virustotal_api_key"),
     "OTX_API_KEY": ("keys", "otx_api_key"),
     "NVD_API_KEY": ("keys", "nvd_api_key"),
 }
 
-_SECRET_KEYS = {"google_api_key", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
+_SECRET_KEYS = {"google_api_key", "bing_api_key", "brave_api_key", "searx_api_key", "virustotal_api_key", "otx_api_key", "nvd_api_key"}
 _REMOVED_GENERAL_KEYS = {
     "engine", "pages", "delay", "proxy", "user_agent", "captcha_bridge", "deep", "smart",
     "min_results", "quality_top_n", "searx_auto_discover", "searx_max_instances",

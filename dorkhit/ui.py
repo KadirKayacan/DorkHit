@@ -16,6 +16,7 @@ from . import __developer_handle__, __tagline__, __version__
 from .models import Dork, QueryItem
 from .query import QueryIssue, validate_query
 from .report import engine_labels
+from .scoring import enrich_result
 from .utils import human_duration, truncate
 
 SEVERITY_STYLE = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan"}
@@ -147,6 +148,13 @@ def render_results(console: Console, results: list[dict[str, Any]], *, limit: in
         if badge and badge[0]:
             meta.append(" · ", style="dim")
             meta.append(str(badge[0]), style=str(badge[1]))
+        if "severity" not in item:
+            item = enrich_result(item, item.get("query_severity"))
+        sev = str(item.get("severity") or "").lower()
+        if sev:
+            meta.append(" · ", style="dim")
+            meta.append(f"{sev.upper()} {item.get('priority_score', 0)}/100",
+                        style=SEVERITY_STYLE.get(sev, "dim"))
         _print(console, meta)
 
         if item.get("archive_url"):
@@ -201,6 +209,26 @@ def render_queries_table(console: Console, items: list[QueryItem], *, limit: int
         _line(console, (f"... and {len(items) - limit} more queries.", "dim"))
 
 
+def render_suggestions(console: Console, suggestions: list[Any], target: str) -> None:
+    if not suggestions:
+        _line(console, (f"No suggestions for {target}.", "yellow"))
+        return
+    _line(console, (f"Smart dork suggestions · {target} · {len(suggestions)}", "bold cyan"))
+    width = max(40, console.width or 80)
+    for idx, item in enumerate(suggestions, start=1):
+        style = SEVERITY_STYLE.get(str(item.severity).lower(), "")
+        head = Text()
+        head.append(f"{idx:>2}. ", style="bold cyan")
+        head.append(str(item.title or "Suggestion"), style="bold")
+        head.append(f"  [{str(item.severity).upper()}]", style=style)
+        head.append(f"  score {item.score:.0f}", style="dim")
+        _print(console, head)
+        _line(console, ("    ", ""), (_fit(item.query, width - 4), "cyan"))
+        reason = str(item.reason or "")
+        if reason:
+            _line(console, ("    ", ""), (_fit(item.reason + " · " + item.category, width - 4), "dim"))
+
+
 def render_validation(console: Console, query: str) -> list[QueryIssue]:
     issues = validate_query(query)
     if not issues:
@@ -214,6 +242,64 @@ def render_validation(console: Console, query: str) -> list[QueryIssue]:
 
 def print_json(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+
+
+# ---------------------------------------------------------------------------
+# Change tracking
+# ---------------------------------------------------------------------------
+def render_changes(console: Console, changes: dict[str, Any] | None, *, limit: int = 30) -> None:
+    if not changes:
+        _line(console, ("No baseline scan available yet; this scan is the first snapshot.", "dim"))
+        return
+    width = max(40, console.width or 80)
+    summary = changes.get("summary") or {}
+    old_id = changes.get("old_scan_id")
+    new_id = changes.get("new_scan_id")
+    header = Text()
+    header.append(f"Exposure changes · scan #{old_id} → #{new_id}", style="bold cyan")
+    header.append(
+        f" · +{summary.get('added', 0)} added · -{summary.get('removed', 0)} removed · "
+        f"~{summary.get('changed', 0)} changed · ={summary.get('unchanged', 0)} unchanged",
+        style="dim",
+    )
+    _print(console, header)
+
+    added = changes.get("added") or []
+    changed = changes.get("changed") or []
+    removed = changes.get("removed") or []
+    if not added and not changed and not removed:
+        _line(console, ("No exposure changes detected.", "green"))
+        return
+    for label, entries, symbol, indent_color in (
+        ("New", added, "+", "green"),
+        ("Changed", changed, "~", "yellow"),
+        ("Removed", removed, "-", "magenta"),
+    ):
+        if not entries:
+            continue
+        _line(console, (f"{label} ({len(entries)})", "bold"))
+        for entry in entries[:limit]:
+            sev = str(entry.get("severity") or "low").lower()
+            text = Text()
+            text.append(f"  {symbol} ", style=f"bold {indent_color}")
+            text.append(f"[{sev.upper()}] ", style=SEVERITY_STYLE.get(sev, ""))
+            text.append(f"{entry.get('priority_score', 0)}/100  ", style="dim")
+            text.append(_fit(str(entry.get("url") or ""), max(24, width - 38)), style="cyan")
+            detail = str(entry.get("verdict") or "")
+            if entry.get("changes"):
+                parts = []
+                for change in entry.get("changes") or []:
+                    field = str(change.get("field") or "")
+                    if field == "content_sha256":
+                        parts.append("content changed")
+                    else:
+                        parts.append(f"{field}: {change.get('from')} → {change.get('to')}")
+                detail = "; ".join(parts)
+            if detail:
+                text.append("  " + _fit(detail, max(12, width // 2)), style="dim")
+            _print(console, text)
+        if len(entries) > limit:
+            _line(console, (f"  ... and {len(entries) - limit} more {label.lower()} findings.", "dim"))
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +332,10 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
     if validation:
         parts = [f"{key.replace('_', ' ')} {value}" for key, value in validation.items() if value]
         _line(console, ("Verification: ", "dim"), (_fit(" · ".join(parts), width - 14), ""))
+    severity = stats.get("severity") or {}
+    if severity:
+        parts = [f"{key} {value}" for key, value in severity.items() if value]
+        _line(console, ("Severity: ", "dim"), (_fit(" · ".join(parts), width - 10), ""))
 
     inventory = stats.get("inventory") or {}
     if inventory:
@@ -269,6 +359,14 @@ def render_scan_summary(console: Console, data: dict[str, Any], output_files: li
             hint = ("No public URLs were discovered for this target (URLScan, Wayback and live sources returned no data). "
                     "Check the domain or try again later.")
         _line(console, (_fit(hint, width), "yellow"))
+
+    changes = stats.get("changes") or {}
+    if changes:
+        csum = changes.get("summary") or {}
+        _line(console, ("Changes: ", "dim"),
+              (_fit(f"+{csum.get('added', 0)} added · -{csum.get('removed', 0)} removed · "
+                    f"~{csum.get('changed', 0)} changed · ={csum.get('unchanged', 0)} unchanged "
+                    f"(baseline scan #{changes.get('old_scan_id')})", width - 9), ""))
 
     if output_files:
         _line(console, ("Reports: ", "dim"), (_fit(output_files[0].rsplit("/", 1)[0] if "/" in output_files[0] else "", width - 9), "dim"))
@@ -455,6 +553,6 @@ def render_scans_table(console: Console, scans: list[dict[str, Any]]) -> None:
 __all__ = [
     "banner", "footer", "render_results", "render_dorks_table", "render_queries_table",
     "render_scans_table",
-    "render_validation", "print_json", "render_scan_summary", "render_cves",
-    "render_recon", "validation_summary", "VERDICT_STYLE", "SEVERITY_STYLE",
+    "render_validation", "render_suggestions", "print_json", "render_scan_summary", "render_cves",
+    "render_recon", "render_changes", "validation_summary", "VERDICT_STYLE", "SEVERITY_STYLE",
 ]

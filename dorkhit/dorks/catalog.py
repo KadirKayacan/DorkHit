@@ -13,6 +13,7 @@ import requests
 
 from ..config import Config
 from ..models import Dork
+from ..plugins import load_plugins
 from ..query import validate_query, normalize_query_text
 from .builtin import build_builtin_dorks
 
@@ -152,12 +153,14 @@ def load_dork_file(path: str | Path) -> list[Dork]:
 class DorkCatalog:
     """Combines built-in, GHDB and custom dork sources behind one interface."""
 
-    def __init__(self, config: Config | None = None):
+    def __init__(self, config: Config | None = None, plugin_paths: Iterable[str] | None = None):
         self.config = config
         self.builtin: list[Dork] = build_builtin_dorks()
         self.ghdb: list[Dork] = []
         self.ghdb_meta: dict[str, Any] = {}
         self.custom: list[Dork] = []
+        self.plugin_manager = load_plugins(config, extra_paths=plugin_paths, include_workspace=config is not None)
+        self.plugin: list[Dork] = list(self.plugin_manager.dorks)
         if config is not None:
             self._load_ghdb_cache()
 
@@ -258,16 +261,18 @@ class DorkCatalog:
 
     # -- querying --------------------------------------------------------
     def all(self) -> list[Dork]:
-        return self.builtin + self.custom + self.ghdb
+        return self.builtin + self.custom + self.plugin + self.ghdb
 
     def by_source(self, source: str | None = "builtin") -> list[Dork]:
         source = (source or "all").lower()
         if source in ("builtin", "default"):
-            return list(self.builtin) + list(self.custom)
+            return list(self.builtin) + list(self.custom) + list(self.plugin)
         if source == "ghdb":
             return list(self.ghdb)
         if source == "custom":
             return list(self.custom)
+        if source == "plugin":
+            return list(self.plugin)
         return self.all()
 
     def get(self, dork_id: str) -> Dork | None:
@@ -287,10 +292,12 @@ class DorkCatalog:
         return {
             "builtin": len(self.builtin),
             "custom": len(self.custom),
+            "plugin": len(self.plugin),
             "ghdb": len(self.ghdb),
             "total": len(self.all()),
             "ghdb_updated_at": self.ghdb_meta.get("updated_at"),
             "categories": len(self.categories("builtin")),
+            "plugin_errors": list(self.plugin_manager.errors),
         }
 
     def search(
@@ -339,7 +346,7 @@ class DorkCatalog:
 
     def profiles(self) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for dork in self.builtin + self.custom:
+        for dork in self.builtin + self.custom + self.plugin:
             for profile in dork.profiles:
                 counts[profile] = counts.get(profile, 0) + 1
         return dict(sorted(counts.items()))
