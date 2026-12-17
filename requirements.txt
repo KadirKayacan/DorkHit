@@ -1,8 +1,9 @@
-# Required
+# Runtime requirements (kept in sync with pyproject.toml [project.dependencies]):
 requests>=2.31
 rich>=13.0
 
-# Optional extras:
-# playwright>=1.40          -> real browser for Google JS walls
-# curl_cffi>=0.7            -> TLS fingerprint impersonation (Google/Brave etc.)
-# PySocks>=1.7              -> SOCKS5 proxy support
+# Optional extras (matching pyproject.toml [project.optional-dependencies]):
+# browser: playwright>=1.40   -> real browser for Google JS walls / headful captcha solving
+# tls:     curl_cffi>=0.7     -> Chrome TLS fingerprint impersonation (direct Google / search APIs)
+# socks:   PySocks>=1.7       -> SOCKS5 proxy support
+# dev:     pytest>=8.0        -> test runner (dorkhit benchmark / pytest)

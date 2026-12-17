@@ -9,6 +9,7 @@ verify = true             # fetch matched URLs and attach evidence-based verdict
 verify_limit = 80         # max results verified per scan
 verify_max_bytes = 1048576     # max response bytes read per verification (default 1 MiB)
 verify_hard_max_bytes = 16777216  # absolute ceiling (default 16 MiB)
+verify_false_positive = true   # fetch a control URL to detect wildcard/soft-404 false positives
 auto_report = true        # write HTML/JSON/CSV/MD reports automatically
 insecure = false          # disable TLS verification for verification fetches
 suggest = false           # include smart target-specific dork suggestions in scans

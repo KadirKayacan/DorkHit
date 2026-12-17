@@ -187,7 +187,7 @@ def wayback_availability(url: str, timeout: float = 6.0) -> str:
 
 def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wayback: bool = False,
                expected_query: str = "", max_bytes: int | None = None,
-               hard_max_bytes: int | None = None) -> dict[str, Any]:
+               hard_max_bytes: int | None = None, check_false_positive: bool = False) -> dict[str, Any]:
     """Fetches a URL (read-only GET, configurable size cap, default 1 MB) and returns verification metadata."""
     configured_cap = int(max_bytes if max_bytes is not None else 1048576)
     hard_cap = int(hard_max_bytes if hard_max_bytes is not None else 16777216)
@@ -208,6 +208,7 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         "content_bytes": 0,
         "content_truncated": False,
         "content_read_cap": read_cap,
+        "false_positive": {},
         "tech": [],
         "headers": {},
         "security_headers": {"missing": [], "present": []},
@@ -273,8 +274,37 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
         info["tech"] = detect_tech(full_headers, body, info["page_title"])
         info["validation"] = assess_exposure(
             url, full_headers, body, info["content_type"], info["page_title"], info["status_code"],
-            expected_query=expected_query,
+            expected_query=expected_query, raw_bytes=raw_bytes,
         )
+        if check_false_positive and info["validation"].get("verdict") in ("confirmed", "probable", "informational"):
+            from .false_positive import evaluate_control, fetch_control
+
+            control = fetch_control(url, timeout=min(max(timeout, 3.0), 8.0), insecure=insecure)
+            control_validation = None
+            if control.get("status_code") is not None and not control.get("error"):
+                control_title = extract_title(control.get("text") or "", control.get("content_type") or "")
+                control_validation = assess_exposure(
+                    control.get("final_url") or control.get("control_url") or url,
+                    control.get("headers") or {},
+                    control.get("text") or "",
+                    control.get("content_type") or "",
+                    control_title,
+                    control.get("status_code"),
+                )
+            fp = evaluate_control(url, body, info["validation"], control, control_validation)
+            info["false_positive"] = fp
+            if fp.get("suppressed"):
+                validation = info["validation"]
+                validation["verdict"] = "not_confirmed"
+                validation["confidence"] = min(int(validation.get("confidence") or 0), 10)
+                notes = str(validation.get("notes") or "")
+                validation["notes"] = (
+                    (notes + " " if notes else "")
+                    + f"False-positive guard: {fp.get('reason', 'control matched')}."
+                )
+                evidence = list(validation.get("evidence") or [])
+                evidence.append(f"False-positive guard: control probe matched ({fp.get('reason', 'wildcard/soft-404')})")
+                validation["evidence"] = evidence[:10]
         info["cves"] = []
         if not info["content_length"]:
             info["content_length"] = total
@@ -293,7 +323,8 @@ def verify_url(url: str, timeout: float = 10.0, insecure: bool = False, check_wa
 
 def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, timeout: float = 10.0,
                        insecure: bool = False, check_wayback: bool = False, skip_verified: bool = True,
-                       max_bytes: int | None = None, hard_max_bytes: int | None = None) -> int:
+                       max_bytes: int | None = None, hard_max_bytes: int | None = None,
+                       check_false_positive: bool = False) -> int:
     """Verifies result rows in parallel and updates the database."""
     targets = [r for r in rows if not (skip_verified and r.get("verified_at"))]
     if not targets:
@@ -304,7 +335,8 @@ def verify_result_rows(store, rows: list[dict[str, Any]], *, workers: int = 8, t
         meta = row.get("metadata") or {}
         query = str(meta.get("query") or "") if isinstance(meta, dict) else ""
         info = verify_url(row["url"], timeout=timeout, insecure=insecure, check_wayback=check_wayback,
-                          expected_query=query, max_bytes=max_bytes, hard_max_bytes=hard_max_bytes)
+                          expected_query=query, max_bytes=max_bytes, hard_max_bytes=hard_max_bytes,
+                          check_false_positive=check_false_positive)
         return int(row["id"]), info
 
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(targets)))) as pool:

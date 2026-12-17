@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dorkhit"
-version = "2.3.0"
+dynamic = ["version"]
 description = "DorkHit - Target Dorking & Exposure Discovery"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -31,6 +31,9 @@ dev = ["pytest>=8.0"]
 
 [project.scripts]
 dorkhit = "dorkhit.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "dorkhit.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["dorkhit*"]

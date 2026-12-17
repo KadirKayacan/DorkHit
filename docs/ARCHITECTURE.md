@@ -1,6 +1,6 @@
 # DorkHit Architecture
 
-Version 2.3.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
+Version 2.4.0 · developer [@kadirkayacan](https://github.com/kadirkayacan)
 
 ## 1. Flow
 
@@ -23,10 +23,13 @@ Scanner (scanner.py) ── ThreadPoolExecutor ── single-line progress
   ├── search_engines: direct Google (google_web, default on) + optional Google CSE / Bing /
   │                    Brave / SearXNG -> merge live results; per-engine disable on block
   ├── verification (default on): enrich.verify_url + validate.assess_exposure
-  │     └── content signatures + query relevance + soft-404 guard + content SHA-256
+  │     ├── content signatures + query relevance + soft-404 guard + content SHA-256
+  │     ├── fileanalysis: PDF / DOCX / XLSX / JSON / XML / config sensitive-data analysis
+  │     └── false_positive: placeholder detection + wildcard/soft-404 control probe guard
   ├── scoring: effective severity + 0-100 priority score
   ▼
-Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py) → console (ui.py)
+Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py + remediation.py) → console (ui.py)
+Controlled tests: controlled.py (loopback HTTP fixtures, real verify + Scanner pipeline)
 ```
 
 ## 2. Modules
@@ -46,16 +49,20 @@ Storage (SQLite) → monitor.diff_scans → reports (report.py + sarif.py) → c
 | `sarif.py` | SARIF 2.1.0 document builder/exporter (rules, results, locations, fingerprints, properties). |
 | `plugins.py` | Local plugin loader/API: dorks, dork files and discovery sources from workspace `plugins/`, config `plugins.paths` or `--plugin`. |
 | `scanner.py` | Runs discovery once per target (including plugin sources), evaluates all queries (local matcher + all enabled search APIs), deduplicates by canonical URL, propagates severity, verifies matched rows (default on, `verify_limit` cap), computes monitor baseline diff, writes SQLite + reports, supports resume. |
-| `config.py` | Defaults + `~/.dorkhit/config.toml` + env vars (incl. Google/Bing/Brave/SearXNG keys, search settings, plugin paths). Legacy engine/preset/deep/Shodan keys from older configs are dropped on load. |
+| `config.py` | Defaults + `~/.dorkhit/config.toml` + env vars (incl. Google/Bing/Brave/SearXNG keys, search settings, source limits, verification caps/false-positive guard, plugin paths). Legacy engine/preset/deep/Shodan keys from older configs are dropped on load. |
 | `query.py` | Tokenizer/validator, `QueryInfo` extraction, placeholder substitution, scoping (`site:`/`inurl:`/global), exclusions. |
 | `storage.py` | SQLite WAL schema: scans, queries, results (unique per scan + canonical URL, metadata merges `seen_in`), events. |
-| `enrich.py` | `verify_url`: read-only GET with configurable size cap (default 1 MiB, hard ceiling 16 MiB), content SHA-256/bytes/truncation metadata, status/title/server/content-type, tech fingerprint, security header presence, optional Wayback availability; passes the dork query to validation. |
-| `validate.py` | Content-based conservative exposure classifier. Strong signatures first (private key, cloud credentials, Git config, `.env`, WordPress config, SQL dump, service-account JSON, directory listing, phpinfo, camera streams/interfaces, source maps, API docs, public cloud bucket listings, htpasswd hashes, credential-named config/JSON keys), query relevance terms, then block/soft-404 checks. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`. |
+| `enrich.py` | `verify_url`: read-only GET with configurable size cap (default 1 MiB, hard ceiling 16 MiB), content SHA-256/bytes/truncation metadata, status/title/server/content-type, tech fingerprint, security header presence, optional Wayback availability; passes the dork query and raw bytes to validation; optional false-positive control probe. |
+| `validate.py` | Content-based conservative exposure classifier. Strong signatures first (private key, cloud credentials, Git config, `.env`, WordPress config, SQL dump, service-account JSON, directory listing, phpinfo, camera streams/interfaces, source maps, API docs, public cloud bucket listings, htpasswd hashes, credential-named config/JSON keys), file-content analysis (PDF/DOCX/XLSX/JSON/XML/config), placeholder-only downgrade, query relevance terms, block/soft-404 checks. Verdicts: `confirmed`, `probable`, `informational`, `not_confirmed`, `error`; includes `file_analysis`. |
 | `cve.py` | Explicit CVE verification: NVD API 2.0 + CISA KEV + FIRST EPSS, context classification, 7-day CVE cache, 24h KEV cache. Never attached automatically to scans. |
 | `subdomains.py` | Passive sources: certspotter, crt.sh, hackertarget, rapiddns, urlscan, wayback, subdomain.center; keyed: VirusTotal, OTX. DNS-derived hosts from NS/MX/CNAME/TXT. `DohResolver` (Google + Cloudflare, cached), wildcard-aware brute-force, takeover fingerprints. |
 | `recon.py` | Enumeration + live HTTP probing + tech detection + TLS certificate summary (`_tls_info`). No shared-IP vulnerability attribution. |
-| `report.py` | Report data (severity/priority, changes) and exports: JSON, JSONL, CSV, TXT, Markdown, self-contained HTML with filters/changes/developer credit, plus SARIF via `sarif.py`. |
-| `benchmark.py` | Deterministic offline benchmark: matching accuracy (28 labelled cases), validation accuracy (24 labelled responses), matcher/validation/scan-pipeline performance, quality gates and JSON output. |
+| `report.py` | Report data (severity/priority/risk/remediation, changes) and exports: JSON, JSONL, CSV, TXT, Markdown, self-contained HTML with risk badges, evidence lists, sources, remediation highlights/column, filters, changes and developer credit, plus SARIF via `sarif.py` (includes remediation/risk properties). |
+| `fileanalysis.py` | Stdlib-only content analysis for PDF (text/Flate streams), DOCX/XLSX (safe ZIP XML), JSON, XML and config files. Detects sensitive keys/patterns/PII and reports redacted labels/locations only. |
+| `false_positive.py` | Placeholder-secret detection, deterministic control URL builder, control fetch and wildcard/reflected-soft-404 evaluation; suppresses only matching control false positives. |
+| `remediation.py` | Maps validation kinds/verdicts to risk level and concrete remediation guidance used in reports. |
+| `benchmark.py` | Deterministic offline benchmark: matching accuracy (28 labelled cases), validation accuracy (29 labelled responses incl. PDF/DOCX/XLSX/JSON/XML/config), matcher/validation/scan-pipeline performance, quality gates and JSON output. |
+| `controlled.py` | Controlled local end-to-end test: loopback HTTP fixture server with secrets/files/soft-404/wildcard traps; runs real `verify_url`, `Scanner`, SQLite, exports and reports accuracy/performance metrics. |
 | `dorks/` | 377 built-in dorks in 23 categories, catalog with profiles (quick = 15 URL-discoverable dorks), custom files, GHDB cache/update. |
 
 ## 3. Direct Google and keyless target research
@@ -75,9 +82,11 @@ Earlier versions relied on multi-engine scraping, which produced mostly `blocked
 - **URLScan** returns the latest 100 scans for the base query; targeted `filename:` queries extend coverage for dork-specific URL terms. URLScan has no visibility into pages never publicly scanned.
 - **Live discovery** is limited to robots.txt, sitemaps (up to 5) and one level of homepage links.
 - **Content-only dorks** (`intext:` / body matches) are evaluated against indexed titles/snippets and live metadata; direct Google (default) and optional Google CSE/Bing/Brave/SearXNG keys add live full-text web search.
-- **Verification** reads up to `general.verify_max_bytes` (default 1 MiB, configurable; 0 uses `verify_hard_max_bytes`, default 16 MiB) and is conservative; larger responses are marked truncated. Structural findings are always prioritized over content-only matches; `unknown`/unverified results are not treated as confirmed exposures.
+- **Verification** reads up to `general.verify_max_bytes` (default 1 MiB, configurable; 0 uses `verify_hard_max_bytes`, default 16 MiB) and is conservative; larger responses are marked truncated.
+- **File analysis** is signature/text based (no OCR for scanned PDFs/encrypted docs); evidence/findings hold redacted labels only.
+- **False-positive guard** performs a deterministic control request per confirmed/probable/informational candidate when `general.verify_false_positive=true`; control failures never penalize findings. Structural findings are always prioritized over content-only matches; `unknown`/unverified results are not treated as confirmed exposures.
 - **Search clients** are optional and quota-limited. Direct Google can hit JS/captcha walls on data-center IPs; blocks disable it for the rest of the scan and are reported as warnings, never as "not found". Install the optional browser extra (`pip install -e ".[browser]"`) or configure API keys / residential proxy for better coverage.
 - **Plugins** execute local Python code with your privileges; only load plugins you trust.
-- **Benchmark** is an offline synthetic accuracy/performance suite; it complements, but does not replace, live target validation.
+- **Benchmark / selftest** are offline synthetic/loopback suites; they complement, but do not replace, live target validation.
 - **Validation** is conservative: a `probable` finding needs manual review; `confirmed` proves the exposure signature exists, not exploitability.
 - **CVE verification** proves an ID exists in NVD and its exploitation signals; it does not prove a scanned site runs vulnerable software.

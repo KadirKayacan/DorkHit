@@ -334,9 +334,10 @@ class ContentVerificationTests(unittest.TestCase):
         self.assertEqual(r3["kind"], "sensitive_config")
         self.assertNotIn("secret1234", " ".join(r3["evidence"]))
 
-        json_body = '{"db_password": "x", "api_key": "y", "name": "app"}'
+        json_body = '{"db_password": "S3cur3Pass!", "api_key": "key_live_9f8e7d6c5b4a", "name": "app"}'
         r4 = assess_exposure("https://x.test/app.json", {}, json_body, "application/json", "", 200)
         self.assertEqual(r4["verdict"], "probable")
+        self.assertEqual(r4["kind"], "sensitive_config")
 
     def test_query_relevance_and_soft404_precedence(self):
         terms = expected_query_terms('site:example.com intext:"password" intitle:"index of"')
@@ -731,7 +732,7 @@ class GoogleGlobalWithoutCSETests(unittest.TestCase):
 class ContentCapTests(unittest.TestCase):
     def test_verify_reads_beyond_128kb_and_respects_configurable_cap(self):
         padding = "<!-- filler -->\n" * 12000  # ~180 KB
-        body = padding + "DB_HOST=localhost\nDB_PASSWORD=redacted\nSECRET_KEY=redacted\n"
+        body = padding + "DB_HOST=localhost\nDB_PASSWORD=S3cur3Pass!\nSECRET_KEY=sec_9f8e7d6c5b4a\n"
 
         class StreamingResponse:
             status_code = 200

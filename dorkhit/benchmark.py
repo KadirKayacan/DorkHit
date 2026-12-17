@@ -13,9 +13,12 @@ and produces machine-readable JSON suitable for CI regression checks.
 
 from __future__ import annotations
 
+import io
 import tempfile
 import time
-from dataclasses import dataclass
+import zipfile
+import zlib
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -100,12 +103,38 @@ class ValidationCase:
     status_code: int | None = 200
     expected_verdict: tuple[str, ...] = ("confirmed",)
     expected_positive: bool = True
+    raw_bytes: bytes | None = None
+
+
+def _bench_pdf(text: str) -> bytes:
+    content = f"BT /F1 12 Tf ({text}) Tj ET".encode("latin-1", "ignore")
+    stream = zlib.compress(content)
+    return (b"%PDF-1.4\n1 0 obj\n<< /Length " + str(len(stream)).encode() + b" >>\nstream\n"
+            + stream + b"\nendstream\nendobj\n%%EOF")
+
+
+def _bench_docx(text: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml",
+                    f"<w:document><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>")
+        zf.writestr("docProps/core.xml", "<cp:coreProperties><dc:creator>Benchmark Author</dc:creator></cp:coreProperties>")
+    return buf.getvalue()
+
+
+def _bench_xlsx(text: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/workbook.xml", '<workbook><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>')
+        zf.writestr("xl/sharedStrings.xml", f"<sst><si><t>{text}</t></si></sst>")
+        zf.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row><c t="s"><v>0</v></c></row></sheetData></worksheet>')
+    return buf.getvalue()
 
 
 _VALIDATION_CASES: list[ValidationCase] = [
     ValidationCase(
         "env_file", "https://example.com/.env",
-        "DB_HOST=localhost\nDB_USER=admin\nDB_PASSWORD=redacted\nAPP_KEY=abc\n", "text/plain",
+        "DB_HOST=localhost\nDB_USER=admin\nDB_PASSWORD=S3cur3Pass!\nAPP_KEY=ak_live_9f8e7d6c5b4a\n", "text/plain",
         expected_verdict=("confirmed",), expected_positive=True,
     ),
     ValidationCase(
@@ -156,7 +185,7 @@ _VALIDATION_CASES: list[ValidationCase] = [
     ),
     ValidationCase(
         "sensitive_config", "https://example.com/settings.cfg",
-        "DB_PASSWORD=redacted\nAPI_TOKEN=redacted\nSECRET_KEY=redacted\n", "text/plain",
+        "DB_PASSWORD=S3cur3Pass!\nAPI_TOKEN=tok_live_9f8e7d6c5b4a\nSECRET_KEY=sec_9f8e7d6c5b4a\n", "text/plain",
         expected_verdict=("confirmed",), expected_positive=True,
     ),
     ValidationCase(
@@ -166,7 +195,7 @@ _VALIDATION_CASES: list[ValidationCase] = [
     ),
     ValidationCase(
         "large_body_config_signature", "https://example.com/app.env",
-        ("# filler line for large-file check\n" * 7000) + "DB_HOST=localhost\nDB_PASSWORD=redacted\nSECRET_KEY=abc\n",
+        ("# filler line for large-file check\n" * 7000) + "DB_HOST=localhost\nDB_PASSWORD=S3cur3Pass!\nSECRET_KEY=sec_9f8e7d6c5b4a\n",
         "text/plain", expected_verdict=("confirmed",), expected_positive=True,
     ),
     ValidationCase(
@@ -180,7 +209,7 @@ _VALIDATION_CASES: list[ValidationCase] = [
     ),
     ValidationCase(
         "sensitive_json", "https://example.com/app.json",
-        '{"db_password": "redacted", "api_key": "redacted", "name": "app"}', "application/json",
+        '{"db_password": "S3cur3Pass!", "api_key": "key_live_9f8e7d6c5b4a", "name": "app"}', "application/json",
         expected_verdict=("probable", "confirmed"), expected_positive=True,
     ),
     ValidationCase(
@@ -219,6 +248,34 @@ _VALIDATION_CASES: list[ValidationCase] = [
     ValidationCase(
         "robots_txt", "https://example.com/robots.txt", "User-agent: *\nDisallow: /admin\n", "text/plain",
         expected_verdict=("informational",), expected_positive=False,
+    ),
+    ValidationCase(
+        "pdf_secret", "https://example.com/report.pdf",
+        _bench_pdf("Confidential report api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456").decode("latin-1"),
+        "application/pdf", expected_verdict=("confirmed",), expected_positive=True,
+        raw_bytes=_bench_pdf("Confidential report api_key=sk-proj-abcdefghijklmnopqrstuvwxyz123456"),
+    ),
+    ValidationCase(
+        "docx_pii", "https://example.com/customers.docx", "",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        expected_verdict=("probable",), expected_positive=True,
+        raw_bytes=_bench_docx("Contact john.doe@company.com about the account"),
+    ),
+    ValidationCase(
+        "xlsx_aws_key", "https://example.com/leads.xlsx", "",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        expected_verdict=("confirmed",), expected_positive=True,
+        raw_bytes=_bench_xlsx("AKIAABCDEFGHIJKLMNOP"),
+    ),
+    ValidationCase(
+        "xml_password", "https://example.com/config.xml",
+        "<config><password>S3cur3Pass!</password><db_host>localhost</db_host></config>",
+        "application/xml", expected_verdict=("confirmed",), expected_positive=True,
+    ),
+    ValidationCase(
+        "placeholder_config", "https://example.com/settings.cfg",
+        "DB_PASSWORD=changeme\nAPI_TOKEN=your_api_key\n", "text/plain",
+        expected_verdict=("not_confirmed",), expected_positive=False,
     ),
 ]
 
@@ -272,6 +329,7 @@ def benchmark_validation() -> dict[str, Any]:
     for case in _VALIDATION_CASES:
         actual = assess_exposure(
             case.url, case.headers or {}, case.body, case.content_type, case.title, case.status_code,
+            raw_bytes=case.raw_bytes,
         )
         actual_verdict = str(actual.get("verdict") or "")
         actual_kind = str(actual.get("kind") or "")

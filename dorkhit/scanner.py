@@ -349,6 +349,7 @@ class Scanner:
                         insecure=bool(self.config.get("general.insecure", False)),
                         max_bytes=int(self.config.get("general.verify_max_bytes", 1048576) or 0),
                         hard_max_bytes=int(self.config.get("general.verify_hard_max_bytes", 16777216) or 16777216),
+                        check_false_positive=bool(self.config.get("general.verify_false_positive", True)),
                     )
                 except KeyboardInterrupt:
                     interrupted = True

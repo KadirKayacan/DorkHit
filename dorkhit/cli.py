@@ -29,6 +29,7 @@ from .scoring import enrich_result
 from .search_engines import build_search_clients, describe_search_clients
 from .storage import Storage
 from .benchmark import run_benchmark
+from .controlled import run_controlled_test
 from .monitor import diff_scans, has_important_changes
 from .plugins import load_plugins
 from .suggest import generate_suggestions
@@ -54,6 +55,7 @@ Examples:
   dorkhit report last -f html --open               export a report
   dorkhit dorks update                             download GHDB (7,944+ dorks)
   dorkhit benchmark                                offline accuracy/performance benchmark
+  dorkhit selftest                                 controlled local end-to-end HTTP fixture test
   dorkhit doctor                                   dependencies, keys and source status
 
 Developer: {__developer_handle__}
@@ -972,6 +974,43 @@ def cmd_benchmark(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+def cmd_selftest(args: argparse.Namespace, ctx: Ctx) -> int:
+    iterations = max(1, int(getattr(args, "iterations", 1) or 1))
+    result = run_controlled_test(iterations=iterations)
+    if getattr(args, "output", None):
+        path = Path(args.output).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    if getattr(args, "json_output", False):
+        print_json(result)
+    else:
+        verification = result["verification"]
+        scan = result.get("scan_pipeline") or {}
+        ctx.console.print(f"DorkHit v{result['version']} · controlled local end-to-end test (loopback HTTP fixtures)", markup=False)
+        ctx.console.print(
+            f"Verification: precision {verification['precision']:.3f} · recall {verification['recall']:.3f} · "
+            f"F1 {verification['f1']:.3f} ({verification['total']} labelled HTTP responses, "
+            f"{verification['cases_per_second']:.0f} cases/s)",
+            markup=False,
+        )
+        if scan:
+            metrics = scan["metrics"]
+            ctx.console.print(
+                f"Scan pipeline: precision {metrics['precision']:.3f} · recall {metrics['recall']:.3f} · "
+                f"F1 {metrics['f1']:.3f} · {scan['results']} matched URLs from {scan['inventory_entries']} fixtures · "
+                f"{scan['queries']} queries · {scan['false_positives_suppressed']} wildcard false positive(s) suppressed · "
+                f"{scan['reports_generated']} reports generated",
+                markup=False,
+            )
+        ctx.console.print(f"Quality gates: {'PASSED' if result['gates']['passed'] else 'FAILED'}", markup=False)
+        if getattr(args, "output", None):
+            ctx.console.print(f"Controlled test JSON saved: {Path(args.output).expanduser()}", markup=False)
+        footer(ctx.console)
+    if getattr(args, "strict", False) and not result["gates"]["passed"]:
+        return 2
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, ctx: Ctx) -> int:
     cfg = ctx.cfg
     import importlib.util
@@ -1282,6 +1321,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="Exit with code 2 if quality gates fail")
     p.add_argument("--json", dest="json_output", action="store_true")
     p.set_defaults(func=cmd_benchmark)
+
+    # selftest
+    p = new_sub("selftest", "Run controlled local end-to-end verification and scan tests (no external network)")
+    p.add_argument("--iterations", type=int, default=1, help="Measurement iterations (default: 1)")
+    p.add_argument("-o", "--output", default=None, metavar="FILE", help="Write controlled test JSON to file")
+    p.add_argument("--strict", action="store_true", help="Exit with code 2 if quality gates fail")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    p.set_defaults(func=cmd_selftest)
 
     # doctor
     p = new_sub("doctor", "System, dependency, API key and internet check")

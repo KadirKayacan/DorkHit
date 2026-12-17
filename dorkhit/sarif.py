@@ -82,7 +82,7 @@ def build_sarif(data: dict[str, Any]) -> dict[str, Any]:
         message_parts = [f"{title}: {verdict.upper()} ({kind})"]
         if confidence is not None:
             message_parts.append(f"confidence {confidence}%")
-        message_parts.append(f"severity {severity}")
+        message_parts.append(f"risk {row.get('risk_level', severity)}")
         message_parts.append(f"priority {row.get('priority_score', 0)}/100")
         evidence = validation.get("evidence") or []
         if evidence:
@@ -95,8 +95,10 @@ def build_sarif(data: dict[str, Any]) -> dict[str, Any]:
         properties: dict[str, Any] = {
             "url": url,
             "severity": severity,
+            "riskLevel": row.get("risk_level", severity),
             "priorityScore": row.get("priority_score", 0),
             "priorityLabel": row.get("priority_label", "low"),
+            "remediation": row.get("remediation", ""),
             "verdict": verdict,
             "validationKind": kind,
             "confidence": confidence,

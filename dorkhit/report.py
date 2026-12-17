@@ -130,6 +130,10 @@ def build_report_data(store, scan_id: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Export helpers
 # ---------------------------------------------------------------------------
+def _md_escape(text: Any) -> str:
+    return str(text or "").replace("|", "\\|").replace("\n", " ").strip()
+
+
 def _write(path: Path, text: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -161,7 +165,8 @@ def export_csv(results: list[dict[str, Any]], path: Path) -> str:
         "url", "title", "snippet", "engine", "source_kind", "domain", "filetype", "archive_url",
         "status_code", "content_type", "server", "page_title", "verified_at", "verdict",
         "validation_kind", "confidence", "evidence", "cves", "seen_in", "query",
-        "severity", "priority_score", "priority_label",
+        "severity", "priority_score", "priority_label", "risk_level", "remediation",
+        "file_type", "file_finding_count",
     ]
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
@@ -181,6 +186,11 @@ def export_csv(results: list[dict[str, Any]], path: Path) -> str:
             row["severity"] = enriched.get("severity", "")
             row["priority_score"] = enriched.get("priority_score", "")
             row["priority_label"] = enriched.get("priority_label", "")
+            row["risk_level"] = enriched.get("risk_level", row["severity"])
+            row["remediation"] = enriched.get("remediation", "")
+            file_analysis = validation.get("file_analysis") or {}
+            row["file_type"] = file_analysis.get("file_type", "")
+            row["file_finding_count"] = file_analysis.get("finding_count", "")
             writer.writerow(row)
     return str(path)
 
@@ -199,11 +209,13 @@ def export_txt(results: list[dict[str, Any]], path: Path) -> str:
         if item.get("status_code"):
             lines.append(f"  http: {item['status_code']} {item.get('page_title') or ''}")
         validation = validation_of(item)
+        enriched = enrich_result(item)
+        lines.append(f"  risk: {enriched.get('risk_level', enriched.get('severity'))} · priority: {enriched.get('priority_score')} ({enriched.get('priority_label')})")
         if validation:
-            enriched = enrich_result(item)
-            lines.append(f"  severity: {enriched.get('severity')} · priority: {enriched.get('priority_score')} ({enriched.get('priority_label')})")
             lines.append(f"  verdict: {validation.get('verdict')} ({validation.get('kind')}, {validation.get('confidence')}%) "
                          f"evidence: {'; '.join(validation.get('evidence') or [])}")
+        if enriched.get("remediation"):
+            lines.append(f"  remediation: {enriched['remediation']}")
         lines.append("")
     return _write(path, "\n".join(lines))
 
@@ -233,18 +245,20 @@ def export_markdown(data: dict[str, Any], path: Path) -> str:
         lines += ["", "## Validation", ""]
         for key, count in stats["validation"].items():
             lines.append(f"- {key}: {count}")
-    lines += ["", "## Results", "", "| # | Title | URL | Sources | Severity | Priority | Verdict | HTTP |",
-              "|---|---|---|---|---|---|---|---|"]
+    lines += ["", "## Results", "", "| # | Title | URL | Sources | Risk | Priority | Verdict | Evidence | Remediation | HTTP |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     for idx, item in enumerate(data["results"], start=1):
         url = str(item.get("url") or "").replace("|", "%7C")
         title = str(item.get("title") or item.get("page_title") or "-").replace("|", "\\|")[:100]
         validation = validation_of(item)
         verdict = f"{validation.get('verdict')} ({validation.get('kind')}, {validation.get('confidence')}%)" if validation else "unverified"
+        evidence = _md_escape("; ".join(validation.get("evidence") or []))[:240] if validation else ""
         status = str(item.get("status_code") or "-") if item.get("verified_at") else "-"
         enriched = enrich_result(item)
+        remediation = _md_escape(enriched.get("remediation") or "")
         lines.append(
             f"| {idx} | {title} | [{truncate(url, 90)}]({url}) | {', '.join(engine_labels(item))} | "
-            f"{enriched.get('severity', '')} | {enriched.get('priority_score', '')} ({enriched.get('priority_label', '')}) | {verdict} | {status} |"
+            f"{enriched.get('risk_level', enriched.get('severity', ''))} | {enriched.get('priority_score', '')} ({enriched.get('priority_label', '')}) | {verdict} | {evidence} | {remediation} | {status} |"
         )
     changes = stats.get("changes") or {}
     if changes:
@@ -303,6 +317,14 @@ tr:hover td{background:#131d3f}
 .muted{color:var(--muted)}.small{font-size:12px}.right{text-align:right}
 details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
 footer{color:var(--muted);text-align:center;margin:24px 0 6px;font-size:12px}
+.evidence-list{margin:6px 0 0 16px;padding:0;color:var(--muted);font-size:12px;line-height:1.4}
+.evidence-list li{margin:1px 0}
+.remediation{color:#cfe4ff;font-size:12.5px;line-height:1.45}
+.risk-cell{white-space:nowrap}.risk-cell .small{margin-top:4px}
+.risk-critical{color:#fff!important;background:#b42318!important;border-color:#b42318!important;font-weight:700}
+.risk-high{color:#fff!important;background:#d9480f!important;border-color:#d9480f!important;font-weight:700}
+.risk-medium{color:#1a1300!important;background:#ffd166!important;border-color:#ffd166!important;font-weight:700}
+.risk-low{color:#062!important;background:#3ddc97!important;border-color:#3ddc97!important;font-weight:700}
 @media(max-width:760px){.hide-sm{display:none}.wrap{padding:14px}}
 """
 
@@ -350,11 +372,17 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     refresh = f'<meta http-equiv="refresh" content="{int(live_refresh)}">' if live_refresh else ""
 
     inventory = stats.get("inventory") or {}
+    risk_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    for item in results:
+        sev = str(item.get("severity") or enrich_result(item).get("severity") or "low").lower()
+        if sev in risk_counts:
+            risk_counts[sev] += 1
     cards = [
         ("Unique results", stats.get("unique_results", 0)),
         ("Queries matched", f"{stats.get('matched_queries', 0)}/{stats.get('queries_total', 0)}"),
         ("Confirmed findings", validation.get("confirmed", 0)),
         ("Probable findings", validation.get("probable", 0)),
+        ("Critical / High risk", f"{risk_counts['critical']} / {risk_counts['high']}"),
         ("Inventory URLs", inventory.get("size", 0)),
         ("Live sources", sum(1 for r in results if r.get("source_kind") == "live")),
     ]
@@ -395,6 +423,29 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
     validation_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in validation.items())
     severity_bars = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("severity") or {}).items())
     top_domains = "".join(f'<span class="bar"><b>{_esc(k)}</b> · {v}</span>' for k, v in (stats.get("top_domains") or {}).items())
+    action_items: list[str] = []
+    seen_actions: set[str] = set()
+    for item in sorted(results, key=lambda r: (-int(enrich_result(r).get("priority_score") or 0),)):
+        enriched_item = enrich_result(item)
+        verdict_item = str(validation_of(item).get("verdict") or "")
+        if verdict_item not in ("confirmed", "probable", "informational"):
+            continue
+        action = str(enriched_item.get("remediation") or "").strip()
+        if action and action not in seen_actions:
+            seen_actions.add(action)
+            action_items.append(
+                f'<li><b>{_esc(str(enriched_item.get("severity") or "low").upper())}</b> — '
+                f'<a href="{_esc(str(item.get("url") or ""))}">{_esc(str(item.get("url") or ""))}</a><br>'
+                f'<span class="muted">{_esc(action)}</span></li>'
+            )
+        if len(action_items) >= 6:
+            break
+    actions_html = (
+        f'<div class="panel"><h2>Risk &amp; remediation highlights</h2>'
+        + (f'<ul class="evidence-list" style="color:var(--text)">{"".join(action_items)}</ul>' if action_items
+           else '<div class="note">No confirmed/probable findings requiring remediation yet.</div>')
+        + '</div>'
+    )
 
     rows_html: list[str] = []
     for idx, item in enumerate(results, start=1):
@@ -403,27 +454,32 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
         title = item.get("title") or item.get("page_title") or "(untitled)"
         url = item.get("url") or ""
         snippet = item.get("snippet") or ""
+        validation = validation_of(item)
+        enriched = enrich_result(item)
+        sev = str(enriched.get("severity") or "low").lower()
+        pr_score = enriched.get("priority_score", 0)
+        pr_label = enriched.get("priority_label", "low")
+        risk_child = str(enriched.get("risk_level") or sev)
+        verdict = str(validation.get("verdict") or ("unverified" if not item.get("verified_at") else "unknown"))
+        kind_label = str(validation.get("kind") or "")
+        conf = validation.get("confidence")
+        verdict_text = f"{verdict.replace('_', ' ').upper()}: {kind_label}" + (f" ({conf}%)" if conf is not None else "")
         badges = "".join(f'<span class="badge engine">{_esc(lbl)}</span>' for lbl in labels)
         kind_cls = "archive" if kind in ("archive", "index") or item.get("archive_url") else ("code" if kind == "code" else "")
         badges += f'<span class="badge {kind_cls}">{_esc(kind)}</span>'
         if item.get("filetype"):
             badges += f'<span class="badge">{_esc(item["filetype"])}</span>'
-        validation = validation_of(item)
-        enriched = enrich_result(item)
-        sev = str(enriched.get("severity") or "low")
-        pr_score = enriched.get("priority_score", 0)
-        pr_label = enriched.get("priority_label", "low")
-        sev_cls = {"critical": "err", "high": "err", "medium": "warn", "low": "info"}.get(sev, "info")
-        badges += f'<span class="badge {sev_cls}">{_esc(sev.upper())} · {_esc(pr_score)}/100</span>'
-        verdict = str(validation.get("verdict") or ("unverified" if not item.get("verified_at") else "unknown"))
         if validation:
-            kind_label = str(validation.get("kind") or "")
-            conf = validation.get("confidence")
             css = verdict.replace("_", "")
-            badges += (f'<span class="badge {_esc(css)}">{_esc(verdict.replace("_", " ").upper())}: {_esc(kind_label)}'
-                       + (f' ({_esc(conf)}%)' if conf is not None else '') + '</span>')
+            badges += f'<span class="badge {_esc(css)}">{_esc(verdict_text)}</span>'
         else:
             badges += '<span class="badge unverified">UNVERIFIED</span>'
+        risk_badge = f'<span class="badge risk-{_esc(sev)}">{_esc(sev.upper())}</span>'
+        risk_cell = (
+            f'<td class="risk-cell">{risk_badge}'
+            f'<div class="muted small">{_esc(pr_label)} · {_esc(pr_score)}/100</div>'
+            f'<div class="muted small">{_esc(verdict.replace("_", " "))}</div></td>'
+        )
         if item.get("verified_at"):
             code = item.get("status_code")
             if code and 200 <= int(code) < 400:
@@ -444,25 +500,39 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
             links += f' · <a href="https://web.archive.org/web/*/{_esc(url)}" target="_blank" rel="noopener noreferrer">Wayback</a>'
         if query_text:
             links += f' · <a href="{_esc(search_url(str(query_text), "google"))}" target="_blank" rel="noopener noreferrer">Query</a>'
-        evidence = ""
-        if validation.get("evidence"):
-            evidence = f'<div class="muted small">evidence: {_esc("; ".join(validation["evidence"][:3]))}</div>'
+        evidence_items = [str(e) for e in (validation.get("evidence") or [])]
+        file_analysis = validation.get("file_analysis") or {}
+        if isinstance(file_analysis, dict) and file_analysis.get("analyzed"):
+            fa_line = f"File analysis: {file_analysis.get('file_type', 'file')} · {file_analysis.get('finding_count', 0)} finding(s) · risk hint {file_analysis.get('verdict_hint') or 'none'}"
+            if not any("content analysis" in e for e in evidence_items):
+                evidence_items.append(fa_line)
+        evidence_html = ""
+        if evidence_items:
+            evidence_html = '<ul class="evidence-list">' + "".join(
+                f"<li>{_esc(e)}</li>" for e in evidence_items[:8]
+            ) + "</ul>"
         extra_meta = ""
         if item.get("page_title") and item["page_title"] != title:
             extra_meta += f'<div class="muted small">page title: {_esc(item["page_title"])}</div>'
-        search_blob = " ".join([title, url, snippet, " ".join(labels), kind, str(item.get("domain") or ""),
-                                str(item.get("page_title") or ""), str(item.get("filetype") or ""), verdict]).lower()
+        if item.get("domain"):
+            extra_meta += f'<div class="muted small">domain: {_esc(item["domain"])}</div>'
+        remediation = str(enriched.get("remediation") or "")
+        search_blob = " ".join([
+            title, url, snippet, " ".join(labels), kind, str(item.get("domain") or ""),
+            str(item.get("page_title") or ""), str(item.get("filetype") or ""), verdict,
+            kind_label, sev, pr_label, remediation, " ".join(evidence_items),
+        ]).lower()
         rows_html.append(
             f'<tr data-engine="{_esc("|".join(labels))}" data-kind="{_esc(kind)}" data-status="{status_key}" '
             f'data-verdict="{_esc(verdict)}" data-severity="{_esc(sev)}" data-search="{_esc(search_blob)}">'
             f'<td class="muted right">{idx}</td>'
+            + risk_cell +
             f'<td><div class="t-title">{_esc(title)}</div>'
             f'<div class="t-url"><a href="{_esc(url)}" target="_blank" rel="noopener noreferrer">{_esc(url)}</a></div>'
             + (f'<div class="t-snip">{_esc(truncate(snippet, 300))}</div>' if snippet else "")
-            + extra_meta + evidence +
+            + extra_meta + f'<div style="margin-top:6px">{badges}</div>' + evidence_html +
             f'<div class="small" style="margin-top:5px">{links}</div></td>'
-            f'<td>{badges}</td>'
-            f'<td class="hide-sm">{_esc(item.get("domain") or "")}</td>'
+            f'<td><div class="remediation">{_esc(remediation)}</div></td>'
             f'<td>{status_cell}</td></tr>'
         )
     if not rows_html:
@@ -496,6 +566,7 @@ def render_html(data: dict[str, Any], live_refresh: int = 0) -> str:
 Target: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))} · status: <b>{_esc(status)}</b></div></header>
 <div class="cards">{cards_html}</div>
 {changes_html}
+{actions_html}
 <div class="panel"><h2>Sources, Severity and Validation</h2><div class="bars">{engine_bars}{severity_bars}{validation_bars}</div>
 <div style="height:10px"></div><div class="bars">{top_domains}</div></div>
 <div class="panel"><h2>Results</h2>
@@ -506,7 +577,7 @@ Target: <b>{_esc(target_text)}</b><br>{_esc(_iso(scan.get('created_at')))} · st
 <select id="verdict"><option value="">Validation (all)</option><option value="confirmed">Confirmed</option><option value="probable">Probable</option><option value="informational">Informational</option><option value="not_confirmed">Not confirmed</option><option value="unverified">Unverified</option></select>
 <select id="sev"><option value="">Severity (all)</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
 <span id="count" class="muted small" style="align-self:center"></span></div>
-<table id="results"><thead><tr><th>#</th><th>Result</th><th>Sources &amp; Validation</th><th class="hide-sm">Domain</th><th>HTTP</th></tr></thead>
+<table id="results"><thead><tr><th>#</th><th>Risk</th><th>Result · Evidence · Sources</th><th>Remediation</th><th>HTTP</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody></table></div>
 <div class="panel"><details><summary>Engine events ({len(events)})</summary>
 <table><thead><tr><th>Time</th><th>Engine</th><th>Kind</th><th>Message</th></tr></thead><tbody>{event_rows or '<tr><td colspan="4" class="muted">No events.</td></tr>'}</tbody></table></details>

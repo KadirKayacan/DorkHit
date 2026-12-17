@@ -17,6 +17,9 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from .false_positive import is_placeholder_value
+from .fileanalysis import analyse_file_content, finding_labels
+
 VERDICTS = ("confirmed", "probable", "informational", "not_confirmed", "error")
 
 _SECRET_PATTERNS = [
@@ -161,7 +164,7 @@ def _query_relevance(query: str, body_low: str, title_low: str, url_low: str) ->
 
 def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content_type: str = "",
                     title: str = "", status_code: int | None = 200,
-                    expected_query: str = "") -> dict[str, Any]:
+                    expected_query: str = "", raw_bytes: bytes | None = None) -> dict[str, Any]:
     """Assess how strongly an HTTP response proves the expected kind of exposure."""
     kind = detect_kind(url)
     headers_low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
@@ -174,6 +177,9 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
     relevance = _query_relevance(expected_query, low, title_low, (url or "").lower()) if expected_query else {
         "expected_terms": [], "matched_terms": [], "matched": 0, "total": 0, "ratio": 0.0,
     }
+    file_analysis = analyse_file_content(
+        url, raw_bytes=raw_bytes, body_text=text_body, content_type=ctype,
+    )
 
     def result(verdict: str, confidence: int, detected_kind: str | None = None, notes: str = "") -> dict[str, Any]:
         return {
@@ -183,6 +189,7 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
             "evidence": evidence[:10],
             "notes": notes,
             "query_relevance": relevance,
+            "file_analysis": file_analysis,
         }
 
     if status_code is None:
@@ -224,6 +231,15 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
     if kind == "env_file":
         env_lines = _ENV_LINE_RE.findall(text_body)
         if len(env_lines) >= 2 and "<html" not in low[:800]:
+            env_values = []
+            for match in re.finditer(r"(?m)^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{2,}\s*=\s*([^\s#]+)", text_body):
+                env_values.append(match.group(1).strip().strip("'\""))
+            if env_values and all(is_placeholder_value(v) for v in env_values):
+                evidence.append(
+                    f"{len(env_lines)} environment variable assignments detected but values are placeholder-like (values hidden)"
+                )
+                return result("not_confirmed", 35, "env_file",
+                              "Placeholder/example values do not prove a real exposure.")
             evidence.append(f"{len(env_lines)} environment variable assignments detected (values hidden)")
             return result("confirmed", 92, "env_file", "Environment file is publicly readable; rotate exposed credentials.")
     if ("DB_NAME" in text_body and "DB_PASSWORD" in text_body) or ("table_prefix" in text_body and "DB_HOST" in text_body):
@@ -245,11 +261,40 @@ def assess_exposure(url: str, headers: dict[str, str] | None, body: str, content
     if "bud1" == text_body[:4].lower() and kind not in ("document",):
         evidence.append(".DS_Store magic (Bud1) detected")
         return result("confirmed", 85, "metadata_file")
+    fa_type = str(file_analysis.get("file_type") or "")
+    if file_analysis.get("analyzed") and file_analysis.get("findings"):
+        labels = finding_labels(file_analysis, limit=5)
+        label_text = "; ".join(labels) if labels else "sensitive data"
+        strong_file = int(file_analysis.get("strong_count") or 0) > 0
+        is_document = fa_type in ("pdf", "docx", "xlsx")
+        detected_kind = "sensitive_document" if is_document else "sensitive_config"
+        if strong_file:
+            evidence.append(
+                f"{fa_type.upper()} content analysis: {label_text} detected (values hidden)"
+            )
+            return result(
+                "confirmed", max(88, int(file_analysis.get("confidence") or 0)), detected_kind,
+                "Sensitive data found inside file content; remove public access and rotate exposed secrets.",
+            )
+        if int(file_analysis.get("medium_count") or 0) > 0:
+            evidence.append(
+                f"{fa_type.upper()} content analysis: {label_text} detected (values hidden)"
+            )
+            return result(
+                "probable", max(70, int(file_analysis.get("confidence") or 0)), detected_kind,
+                "Potential sensitive or personal data found inside file content; review manually.",
+            )
+    if file_analysis.get("placeholder_only") and (kind in ("config_file", "env_file", "generic", "web_script") or fa_type in ("json", "xml", "config")):
+        evidence.append(
+            f"{fa_type.upper()} content contains only placeholder-like sensitive values (values hidden)"
+        )
+        return result("not_confirmed", 35, kind,
+                      "Placeholder/example values do not prove a real exposure.")
     if kind in ("archive_file", "backup_file", "document", "data_export"):
         if ctype.startswith(("application/zip", "application/x-rar", "application/x-7z", "application/gzip", "application/pdf",
                              "application/msword", "application/vnd.", "application/octet-stream", "text/csv")) or text_body[:2] == "PK" or text_body[:4] == "%PDF":
             evidence.append(f"File content served (content-type: {ctype or 'unknown'})")
-            return result("probable", 65, kind, "File is accessible; sensitivity depends on its contents (not inspected).")
+            return result("probable", 65, kind, "File is accessible; sensitivity depends on its contents (deep analysis applied where supported).")
     if kind in ("config_file", "web_script", "generic") or not kind:
         secret_hits = []
         for _, label, pattern in _SECRET_PATTERNS[3:]:

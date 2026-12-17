@@ -1,6 +1,6 @@
 # Research Notes
 
-DorkHit v2.3.0 · developer [@kadirkayacan](https://github.com/kadirkayacan) · live checks: 16–17 Dec 2026
+DorkHit v2.4.0 · developer [@kadirkayacan](https://github.com/kadirkayacan) · live checks: 16–17 Dec 2026
 
 These notes summarize the open-source tools reviewed and the live endpoint observations that shaped the current design. The tool has evolved since the original v2.0 audit; each observation includes the v2.3 handling.
 
@@ -37,12 +37,14 @@ These notes summarize the open-source tools reviewed and the live endpoint obser
 | exploit-db GHDB | 200; 7,944 dorks. | `dorkhit dorks update`. |
 | NVD API 2.0 / CISA KEV / FIRST EPSS | 200; CVE verification works; nonexistent ID returns zero results. | Explicit `dorkhit cve` lookups with 7-day cache. |
 
-## 3. Design conclusions (v2.3.0)
+## 3. Design conclusions (v2.4.0)
 
 - **Be honest about anti-bot walls.** Direct Google is available without keys, but blocks (JS wall, captcha, consent, rate-limit) are reported as errors/warnings and disable only that engine for the scan.
 - **Research the target broadly.** Build a target URL inventory from URLScan, paginated Wayback CDX, recent Common Crawl collections, live robots/sitemaps/homepage links and plugin sources; evaluate dorks locally, then merge direct Google and optional search API results.
 - **Verify with content, not assumptions.** Read up to configurable `general.verify_max_bytes` (default 1 MiB, hard ceiling 16 MiB), combine response signatures, query relevance and soft-404/block detection, never print secret values, and store content SHA-256 for change tracking.
 - **Prioritise and monitor.** Effective severity + 0–100 priority score order results; `monitor`/`diff` expose added/removed/changed findings over time, with `--fail-on-new` for cron/CI.
 - **Integrate.** SARIF 2.1.0 export, local plugin API (dorks + discovery sources), and machine-readable JSON everywhere.
-- **Measure independently.** `dorkhit benchmark` and `benchmarks/run.py` run a deterministic offline accuracy/performance suite with quality gates and CI artifacts.
+- **Measure independently.** `dorkhit benchmark` and `benchmarks/run.py` run a deterministic offline accuracy/performance suite with quality gates and CI artifacts; `dorkhit selftest` / `benchmarks/controlled_test.py` run a controlled loopback end-to-end HTTP fixture pipeline.
+- **Reduce false positives.** Placeholder-secret detection and wildcard/reflected-soft-404 control probes downgrade matching controls; strong candidate-only signatures are preserved.
+- **Report actionably.** HTML/JSON/CSV/Markdown/SARIF include risk levels, evidence, sources and remediation guidance; PDF/DOCX/XLSX/JSON/XML/config analyzers surface sensitive data without leaking values.
 - **Keep the tool small.** Two runtime dependencies (`requests`, `rich`), optional extras (`playwright`, `curl_cffi`, `PySocks`) only when needed.

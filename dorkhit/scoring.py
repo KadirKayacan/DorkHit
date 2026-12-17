@@ -132,6 +132,13 @@ def enrich_result(row: dict[str, Any], query_severity: str | None = None) -> dic
     data["query_severity"] = max_severity(query_severity, (data.get("metadata") or {}).get("severity") if isinstance(data.get("metadata"), dict) else None, "medium")
     data["priority_score"] = score
     data["priority_label"] = priority_label(score)
+    try:
+        from .remediation import remediation_for
+        data["risk_level"] = severity
+        data["remediation"] = remediation_for(data)
+    except Exception:
+        data.setdefault("risk_level", severity)
+        data.setdefault("remediation", "")
     return data
 
 

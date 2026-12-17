@@ -1,4 +1,4 @@
-name: Benchmark & Tests
+name: CI — Tests, Benchmark & Controlled Tests
 
 on:
   push:
@@ -30,6 +30,10 @@ jobs:
         run: |
           dorkhit benchmark --iterations 5 --strict -o benchmark-results-${{ matrix.python-version }}.json
           python benchmarks/run.py --iterations 3 --strict --json > benchmark-standalone-${{ matrix.python-version }}.json
+      - name: Run controlled local end-to-end test
+        run: |
+          dorkhit selftest --iterations 1 --strict -o controlled-results-${{ matrix.python-version }}.json
+          python benchmarks/controlled_test.py --iterations 1 --strict --json > controlled-standalone-${{ matrix.python-version }}.json
       - name: Upload benchmark results
         uses: actions/upload-artifact@v7
         with:
@@ -37,3 +41,5 @@ jobs:
           path: |
             benchmark-results-${{ matrix.python-version }}.json
             benchmark-standalone-${{ matrix.python-version }}.json
+            controlled-results-${{ matrix.python-version }}.json
+            controlled-standalone-${{ matrix.python-version }}.json

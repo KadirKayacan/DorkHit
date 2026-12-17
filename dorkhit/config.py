@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
         "suggest_limit": 10,
         "verify_max_bytes": 1048576,
         "verify_hard_max_bytes": 16777216,
+        "verify_false_positive": True,
     },
     "sources": {
         "wayback_limit": 10000,

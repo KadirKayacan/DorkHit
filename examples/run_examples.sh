@@ -50,4 +50,5 @@ DORKHIT="${DORKHIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/dorkhit
 # Dork catalog, benchmark and health check
 "$DORKHIT" dorks update
 "$DORKHIT" benchmark --iterations 3 --strict
+"$DORKHIT" selftest --strict
 "$DORKHIT" doctor
